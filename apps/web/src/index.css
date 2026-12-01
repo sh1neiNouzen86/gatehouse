@@ -1,0 +1,51 @@
+@import "tailwindcss";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+/* Graphite ramp for an app that is read for hours. Color lives in the lamp, never in the surfaces. */
+@theme {
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+
+  --color-deep: #0f0f10;
+  --color-page: #141415;
+  --color-card: #19191b;
+  --color-raised: #232325;
+  --color-ink: #ededed;
+  --color-ink-2: #a1a1a6;
+  --color-ink-3: #85858b;
+  --color-lamp: #e8a23a; /* the one accent: a public (open) gate */
+  --color-ok: #4cc38a;
+  --color-bad: #e5484d;
+
+  /* Existing utilities stay on the same neutral ramp. */
+  --color-slate-50: #ededed;
+  --color-slate-100: #ededed;
+  --color-slate-200: #ededed;
+  --color-slate-300: #a1a1a6;
+  --color-slate-400: #a1a1a6;
+  --color-slate-500: #85858b;
+  --color-slate-600: #5c5c62;
+  --color-slate-700: #38383b;
+  --color-slate-800: #2a2a2d;
+  --color-slate-900: #232325;
+  --color-slate-950: #19191b;
+
+  --ease-gate: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root { color-scheme: dark; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--color-page);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  -webkit-font-smoothing: antialiased;
+}
+table { font-variant-numeric: tabular-nums; }
+th { font-weight: 500; }
+:focus-visible { outline: 2px solid rgb(237 237 237 / 0.5); outline-offset: 2px; border-radius: 6px; }
+@media (prefers-reduced-motion: reduce) { * { transition-duration: 0.01ms !important; } }

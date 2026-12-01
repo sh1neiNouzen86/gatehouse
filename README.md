@@ -1,0 +1,84 @@
+# Gatehouse (working name)
+
+Self-hosted reverse proxy and domain orchestrator. Discover services on your machines, pick a domain, choose private (Tailscale) or public, review the generated config, approve it, apply it, and watch it.
+
+Status: early build. What was and was not verified on the development machine is in `docs/operations/ENVIRONMENT_REPORT.md`. The API contract is `docs/API.md`.
+
+## Run locally
+
+```bash
+uv sync --python 3.13
+(cd apps/web && npm install)
+scripts/dev.sh        # API on 127.0.0.1:8787, web UI on 127.0.0.1:5173
+```
+
+`scripts/dev.sh` creates `.env` with random tokens on first run. The dev web server forwards the API token itself. When the API serves the UI (any install except dev), the UI asks for the token on first use and keeps it for that browser tab only.
+
+## Safety model
+
+- Every service starts **private**. Nothing is published, and no DNS record, tunnel or firewall rule changes, without an explicit approval step. Apply is only possible after approval.
+- The API does not write DNS records today. Applying a deployment only writes Traefik files; the DNS changes are shown in the preview. The only provider call is credential validation, and that needs `GATEHOUSE_LIVE_DNS=1`.
+- Sensitive ports and services (databases, SSH, RDP, admin panels, and so on) cannot be deployed.
+- The existing Cloudflare tunnel (`existing-tunnel`) is only read, never modified.
+- DNS credentials are encrypted at rest and are never returned by the API or written to logs or the audit trail.
+- Node agents and discovery are read-only. The health prober only contacts loopback and Tailscale addresses and never link-local ones.
+
+## Layout
+
+- `apps/api` FastAPI control plane (SQLite, Alembic migrations, background loops for health, node watch, retention and Traefik log ingestion)
+- `apps/web` React + TypeScript + Tailwind UI (built output is served by the API when `GATEHOUSE_WEB_DIR` is set)
+- `packages/` proxy engine (Traefik config), DNS provider adapters, service discovery, ingress, certificate probe, shared types
+- `agents/` read-only node agents (Linux, Windows)
+- `deploy/` Docker Compose, Traefik static config, systemd agent unit, Windows service installer, optional monitoring stack
+- `docs/` API contract, architecture, security, operations, design
+
+## Configuration
+
+Set in `.env` or the environment (see `.env.example`):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `GATEHOUSE_API_TOKEN` | required | Bearer token for the API |
+| `GATEHOUSE_AGENT_TOKEN` | empty | Token node agents use to report in |
+| `GATEHOUSE_SECRET_KEY` | generated in the data dir | Fernet key that encrypts DNS credentials |
+| `GATEHOUSE_DATA_DIR` | `./data` | Database, key and generated Traefik files |
+| `GATEHOUSE_DATABASE_URL` | SQLite in the data dir | Database URL |
+| `GATEHOUSE_TRAEFIK_DYNAMIC_DIR` | `<data>/traefik/dynamic` | Where `gh-` Traefik files are written |
+| `GATEHOUSE_LIVE_DNS` | `0` | Allow real DNS changes (after approval) |
+| `GATEHOUSE_PROXY_ADDRESS` | empty | Address DNS records point at (the proxy host's Tailscale IP) |
+| `GATEHOUSE_WEB_DIR` | unset | Built UI directory to serve |
+| `GATEHOUSE_HEALTH_INTERVAL` | `30` | Seconds between probes; `0` turns the loops off |
+| `GATEHOUSE_RETENTION_HOURS` | `24` | How long probe samples, spans and traffic are kept |
+| `GATEHOUSE_TRAEFIK_ACCESS_LOG` | empty | Traefik JSON access log to ingest (empty turns it off) |
+| `GATEHOUSE_METRICS_TOKEN` | empty | Separate bearer token for `/metrics` (otherwise the API token) |
+| `GATEHOUSE_GRAFANA_URL` | empty | Shows a Grafana link on the Monitor page |
+
+## Monitoring
+
+Built in and always on when `GATEHOUSE_HEALTH_INTERVAL > 0`:
+
+- Each HTTP(S) service is probed with connect, TLS and first-byte timings. Every probe is stored and written as a trace.
+- With a Traefik JSON access log configured, real requests and 5xx errors per service are counted per minute.
+- The **Monitor** page shows health, uptime, p95 latency, traffic, latency and traffic charts and a trace waterfall. The Overview page shows a summary.
+- `GET /metrics` serves Prometheus text format. Optional Prometheus and Grafana: `deploy/monitoring/README.md`.
+
+Access-log ingestion starts at the end of the log when the API starts, so traffic while the API was down is not counted.
+
+## Deployment options
+
+| Target | Files | Status |
+|---|---|---|
+| Kubernetes pod (Rancher Desktop / k3s), used for the production host | `deploy/k8s/` | See the verification note in `deploy/k8s/README.md` once recorded. |
+| Native Linux, no containers (systemd user service) | `deploy/native/` | Installed, started and removed on the dev machine. Traefik and Prometheus parts not run. |
+| Docker Compose (API, web, Traefik) | `deploy/docker-compose.yml` | Never started: Docker is not usable on the development host. Validated statically only. |
+| Optional Prometheus + Grafana | `deploy/monitoring/` | Never started, same reason. JSON and YAML parse. |
+| Linux node agent (systemd) | `deploy/systemd/` | Not run as a unit. |
+| Windows service (production host) | `deploy/windows/` | Never run on Windows. Not installed yet. |
+
+## Limitations
+
+- DNS adapters: Cloudflare and Porkbun are exercised against mocks only. Namecheap, DigitalOcean and Route 53 have no tests; Route 53 request signing is unverified. Nothing has been run against a real provider.
+- DNS ownership marker: the Cloudflare, Porkbun, DigitalOcean and Route 53 adapters refuse to change records they did not create (Route 53 uses a companion `_gatehouse.` TXT record; checked once against a mock transport, no saved test, never against AWS). Namecheap writes are disabled in code (its setHosts call replaces the whole host list and there is no ownership marker); it can still list zones and validate credentials.
+- No certificate issuance or public routing has been exercised end to end.
+- The existing `existing-tunnel` configuration could not be inspected from the development machine.
+- The suite is deliberately small (14 behavior tests).

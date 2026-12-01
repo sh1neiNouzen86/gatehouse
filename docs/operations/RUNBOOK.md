@@ -1,0 +1,35 @@
+# Runbook
+
+## Start and stop
+
+- Development: `scripts/dev.sh` (API 127.0.0.1:8787, UI 127.0.0.1:5173). Stop with Ctrl+C.
+- Docker Compose (never run on the dev host): from `deploy/`, `docker compose up -d --build`. Set `GATEHOUSE_TRAEFIK_BIND` in `.env` to the host's Tailscale IP for private routes.
+- Windows service (never run on Windows): `deploy/windows/install-gatehouse.ps1` from an elevated PowerShell, `-DryRun` first. Remove with `uninstall-gatehouse.ps1` (`-RemoveData` also deletes files).
+
+## Health
+
+- `GET /health` is open and returns `{"status":"ok"}`.
+- The Monitor page shows per-service uptime, latency and traces. `GET /metrics` (bearer token) feeds Prometheus.
+- A service that shows Down: open it in Monitor, pick the newest probe trace and read the `error` attribute (`connection refused`, `timeout`, `tls error`).
+
+## Emergency: close every public route
+
+`POST /api/v1/emergency/disable-public` (the Deployments page has a button). It disables all public deployments and writes an audit event. Check Audit for `emergency.disable_public`.
+
+## Roll back or disable one deployment
+
+Deployments page: Roll back or Disable, available from ACTIVE, APPLY_FAILED and VERIFICATION_FAILED (`ALLOWED_TRANSITIONS` in `apps/api/app/deploy.py`). Generated Traefik files are `gh-<id>.yml` in the dynamic directory and carry the `managed-by=gatehouse` header; revisions are kept under `<data>/revisions/<id>`.
+
+## Backup and restore (Compose)
+
+`deploy/scripts/backup.sh [dir]` stops the stack, tars the data volume, restarts. `deploy/scripts/restore.sh <file>` wipes the volume and restores after you type YES. Both are unrun.
+
+## Rotating secrets
+
+- API or agent token: change it in `.env` (or the Windows `.env`), restart, update agents.
+- Metrics token: set `GATEHOUSE_METRICS_TOKEN`, update the file Prometheus reads.
+- Fernet key: changing it makes stored DNS credentials unreadable. Re-enter the credentials afterwards.
+
+## Reading the audit trail
+
+Audit page or `GET /api/v1/audit?limit=100`. Every create, approve, apply, disable and health change is recorded; credentials are never included.

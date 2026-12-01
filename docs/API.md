@@ -1,0 +1,107 @@
+# Gatehouse API contract (v1)
+
+Single source of truth shared by `apps/api` (implements it) and `apps/web` (consumes it).
+Base URL in dev: `http://127.0.0.1:8787`. The web dev server proxies `/api` to it and adds the auth header.
+
+## Auth
+- Every `/api/v1/*` request needs `Authorization: Bearer <GATEHOUSE_API_TOKEN>` (env var, must be set; no default).
+- `/api/v1/agent/*` uses `Authorization: Bearer <GATEHOUSE_AGENT_TOKEN>` instead.
+- `GET /health` and `GET /version` are open.
+- Errors are `{"error": {"code": "<snake_case>", "message": "<text>"}}` with a 4xx/5xx status.
+- IDs are UUID4 strings. Timestamps are ISO-8601 UTC strings. Secrets never appear in any response or log.
+
+## Endpoints
+
+| Method | Path | Body / notes | Response |
+|---|---|---|---|
+| GET | `/health` | | `{"status":"ok"}` |
+| GET | `/version` | | `{"name":"gatehouse","version":"0.1.0"}` |
+| GET | `/api/v1/overview` | | `{"nodes":n,"services":n,"private_services":n,"public_services":n,"deployments_active":n,"dns_connections":n,"pending_approval":n}` |
+| POST | `/api/v1/nodes` | `{name, os:"linux"\|"windows"\|"other", address, tailscale_ip?, kind:"agent"\|"discovery_only"}` | Node |
+| GET | `/api/v1/nodes` | | `[Node]` |
+| GET | `/api/v1/nodes/{id}` | | Node |
+| DELETE | `/api/v1/nodes/{id}` | archives | `{"archived":true}` |
+| POST | `/api/v1/services` | `{name, node_id, port, protocol:"http"\|"https"\|"tcp", source:"manual"\|"docker"\|"process"\|"tailscale"}` | Service (always `exposure:"private"`) |
+| GET | `/api/v1/services` | query `?exposure=&health=&node_id=` | `[Service]` |
+| GET | `/api/v1/services/{id}` | | Service |
+| PATCH | `/api/v1/services/{id}` | any of `{name, health, notes}` | Service |
+| DELETE | `/api/v1/services/{id}` | archives | `{"archived":true}` |
+| POST | `/api/v1/dns-connections` | `{provider:"cloudflare"\|"porkbun"\|"namecheap"\|"route53"\|"digitalocean", label, credential}` (credential is write-only) | DnsConnection |
+| GET | `/api/v1/dns-connections` | | `[DnsConnection]` |
+| DELETE | `/api/v1/dns-connections/{id}` | revokes + deletes credential | `{"deleted":true}` |
+| POST | `/api/v1/domains` | `{zone, dns_connection_id}` | Domain |
+| GET | `/api/v1/domains` | | `[Domain]` |
+| POST | `/api/v1/deployments` | `{service_id, domain_id, subdomain, ingress:"tailscale"\|"tunnel"\|"direct", access:"private"\|"public"\|"public_auth"}` | Deployment (state `DRAFT`); 422 if service classification is `sensitive` |
+| GET | `/api/v1/deployments` | | `[Deployment]` |
+| GET | `/api/v1/deployments/{id}` | | Deployment |
+| GET | `/api/v1/deployments/{id}/preview` | read-only dry run, changes nothing | Preview |
+| POST | `/api/v1/deployments/{id}/validate` | DRAFT to VALIDATING to READY_FOR_APPROVAL or VALIDATION_FAILED | Deployment |
+| POST | `/api/v1/deployments/{id}/approve` | `{approved_by, reviewed?:bool}` only from READY_FOR_APPROVAL; `reviewed:true` required when classification is `unknown` | Deployment (`APPROVED`) |
+| POST | `/api/v1/deployments/{id}/apply` | only from APPROVED: APPLYING, VERIFYING, ACTIVE (or APPLY_FAILED / VERIFICATION_FAILED). Writes the Traefik dynamic file; DNS step is skipped unless `GATEHOUSE_LIVE_DNS=1` | Deployment |
+| POST | `/api/v1/deployments/{id}/rollback` | restores the previous revision, state ROLLED_BACK | Deployment |
+| POST | `/api/v1/deployments/{id}/disable` | removes that route, state DISABLED | Deployment |
+| POST | `/api/v1/emergency/disable-public` | disables every public route | `{"disabled":n}` |
+| GET | `/api/v1/audit` | query `?limit=100` newest first | `[AuditEvent]` |
+| POST | `/api/v1/nodes/sync-tailscale` | read-only: imports tailnet devices as `discovery_only` nodes, updates `os`, `tailscale_ip`, `status` of existing ones | `{"created":n,"updated":n}` |
+| POST | `/api/v1/dns-connections/{id}/validate` | contacts the provider only when `GATEHOUSE_LIVE_DNS=1`, otherwise 409 `live_dns_disabled` | DnsConnection |
+| GET | `/api/v1/ingress/tunnel` | read-only inspection of the cloudflared config named by `GATEHOUSE_CLOUDFLARED_CONFIG` | `{status:"VERIFIED"\|"BLOCKED"\|"FAILED"\|"UNAVAILABLE", reason, tunnel, rules:[{hostname,service}]}` |
+| POST | `/api/v1/agent/heartbeat` | agent token. `{node_name, services:[{name,port,protocol,source}]}`; upserts private services, sets node online | `{"accepted":n}` |
+
+## Objects
+- **Node**: `{id, name, os, address, tailscale_ip, kind, status:"unknown"|"online"|"offline", last_heartbeat, created_at}`
+- **Service**: `{id, name, node_id, node_name, address, port, protocol, source, classification:"safe"|"sensitive"|"unknown", classification_reason, health:"unknown"|"healthy"|"unhealthy", exposure:"private"|"public", notes, created_at}`
+- **DnsConnection**: `{id, provider, label, credential_hint:"****abcd", status:"unvalidated"|"valid"|"invalid", created_at}`
+- **Domain**: `{id, zone, dns_connection_id, provider, created_at}`
+- **Deployment**: `{id, service_id, service_name, hostname, ingress, access, state, errors:[string], revision, created_at, updated_at}`
+  - states: `DRAFT VALIDATING READY_FOR_APPROVAL APPROVED APPLYING VERIFYING ACTIVE`, failures `VALIDATION_FAILED APPLY_FAILED VERIFICATION_FAILED ROLLED_BACK DISABLED`
+  - A background worker never moves a deployment to APPROVED. Only `POST .../approve` does.
+- **Preview**: `{service, backend, hostname, dns_provider, dns_changes:[{action,type,name,content}], ingress, tls, access, status, traefik_yaml, conflicts:[{kind,hostname,route_ids,detail}], checks:[{name,ok,detail}]}`
+- **AuditEvent**: `{id, at, actor, action, target_type, target_id, detail}` where `detail` is a redacted JSON **object** (for example `{"hostname":"a.example.com"}`), never a string
+
+## Internal interfaces (so packages and API can be built in parallel)
+Python import roots are listed in `pyproject.toml` (`pythonpath`). Shared types: `gatehouse_shared.models` (`RouteSpec`, `DNSRecord`, `Zone`, `OWNER_MARKER`, `ROUTE_PREFIX`) and `gatehouse_shared.classify.classify(name, port, protocol) -> (classification, reason)`.
+
+`gatehouse_proxy.traefik` (packages/proxy-engine):
+- `build_dynamic_config(routes: list[RouteSpec]) -> dict` Traefik dynamic config. Router/service/middleware names start with `gh-`. Private access adds middleware `gh-private-only` (ipAllowList `100.64.0.0/10`, Tailscale CGNAT). `public_auth` adds `gh-auth` (basicAuth placeholder users file reference, no inline secrets).
+- `render_yaml(config: dict) -> str` with a first-line header comment containing `managed-by=gatehouse`.
+- `detect_conflicts(routes: list[RouteSpec]) -> list[Conflict]` (`Conflict` dataclass: `kind` in `duplicate_hostname|unsafe_backend`, `hostname`, `route_ids`, `detail`).
+- `validate_config(config: dict) -> list[str]` list of error strings, empty when valid.
+- `write_atomic(path: str, text: str) -> None` temp file + rename in the same directory.
+- `RevisionStore(directory)`: `.save(text) -> str` (sha256 prefix id), `.list() -> list[str]` oldest first, `.get(rev_id) -> str`, `.previous(rev_id) -> str | None`.
+
+`gatehouse_dns` (packages/dns-providers):
+- `base.DNSProvider` abstract async class: `validate_credentials() -> bool`, `list_zones() -> list[Zone]`, `list_records(zone_id) -> list[DNSRecord]`, `create_record(zone_id, record) -> DNSRecord`, `update_record(zone_id, record_id, record) -> DNSRecord`, `delete_record(zone_id, record_id) -> None`, `verify_record(zone_id, record) -> bool`.
+- `registry.get_provider(name: str, credential: str, *, transport=None) -> DNSProvider` (`transport` is an `httpx.AsyncBaseTransport` so tests and dry runs never touch the network).
+- Providers never log or return credentials. Records created by Gatehouse carry `OWNER_MARKER` in the comment (or in a TXT companion where the provider has no comments), and only owned records may be updated or deleted.
+
+## Settings (environment)
+`GATEHOUSE_API_TOKEN` (required), `GATEHOUSE_AGENT_TOKEN`, `GATEHOUSE_SECRET_KEY`, `GATEHOUSE_DATA_DIR`, `GATEHOUSE_DATABASE_URL`, `GATEHOUSE_TRAEFIK_DYNAMIC_DIR`, `GATEHOUSE_TRAEFIK_ACCESS_LOG` (Traefik JSON access log path; empty disables traffic ingestion), `GATEHOUSE_LIVE_DNS` (default 0), `GATEHOUSE_PROXY_ADDRESS` (what DNS records point at, the proxy host's Tailscale IP for private routes), `GATEHOUSE_WEB_DIR` (built web app; when set the API serves the UI itself), `GATEHOUSE_HEALTH_INTERVAL` (seconds between service health and node-heartbeat checks, 0 turns them off), `GATEHOUSE_CLOUDFLARED_CONFIG` (path to a cloudflared `config.yml`, read-only).
+
+## Monitoring (self-built, Prometheus-compatible)
+
+Data: `probe_samples` (one row per health probe), `spans` (trace spans), `traffic_buckets` (real requests per service per minute, from Traefik's JSON access log). All three are pruned after `GATEHOUSE_RETENTION_HOURS`. Models are in `apps/api/app/models.py`; `apps/api/app/spans.py` has `new_id()` and `record_span(...)`.
+
+| Method | Path | Notes | Response |
+|---|---|---|---|
+| GET | `/api/v1/monitor/services` | query `?window=15m\|1h\|6h\|24h` (default `1h`); one row per non-archived service | `[ServiceHealth]` |
+| GET | `/api/v1/monitor/services/{id}/series` | same `window` | Series |
+| GET | `/api/v1/monitor/traces` | query `?service_id=&kind=probe\|request&limit=50` (max 200), newest first | `[TraceSummary]` |
+| GET | `/api/v1/monitor/traces/{trace_id}` | all spans of the trace | Trace |
+| GET | `/api/v1/monitor/config` | `{"grafana_url":"" or url,"metrics_path":"/metrics","retention_hours":n}` | object |
+| GET | `/metrics` | Prometheus text format 0.0.4. Auth: `Authorization: Bearer <GATEHOUSE_METRICS_TOKEN>` if that is set, otherwise the API token. Not under `/api/v1`. | text |
+
+- **ServiceHealth**: `{service_id, name, node_name, exposure, health, uptime_pct, last_latency_ms, p95_latency_ms, last_checked, probes, requests, error_rate_pct}`. `uptime_pct` and the latencies come from probe samples in the window (null when there are none). `requests` and `error_rate_pct` come from traffic buckets (null when there is no traffic data).
+- **Series**: `{service_id, window, points:[{at, up, status_code, total_ms, connect_ms, tls_ms, ttfb_ms}], traffic:[{minute, requests, errors, avg_ms}]}`, oldest first.
+- **TraceSummary**: `{trace_id, root_name, service_id, kind, started_at, duration_ms, status, span_count}`.
+- **Trace**: `{trace_id, spans:[{span_id, parent_id, name, kind, service_id, started_at, duration_ms, status, attrs}]}`; `attrs` is an object and never holds secrets.
+- **Probe traces**: each health probe writes one trace: a root span `probe <service name>` (kind `probe`) with child spans `connect`, `tls` (only for https) and `ttfb` (kind `phase`), `attrs` holding `url`, `status_code`, `error`.
+- **Request traces**: the API records a root span (kind `request`, name `<METHOD> <route template>`) only for responses with status 500 and above, or slower than 500 ms. Request counters for `/metrics` are kept in memory for all requests.
+
+Prometheus metric names (labels in braces):
+`gatehouse_service_up{service,node,exposure}` 1 or 0 (last probe);
+`gatehouse_service_probe_seconds{service,phase}` last probe, phase is `total|connect|tls|ttfb`;
+`gatehouse_service_requests_1h{service}` and `gatehouse_service_errors_1h{service}` (traffic buckets, last hour);
+`gatehouse_deployments{state}`, `gatehouse_nodes{status}`;
+`gatehouse_api_requests_total{method,route,status}` counter and `gatehouse_api_request_seconds_sum` / `_count{method,route}` (since process start).
+
+Every Prometheus label value must be escaped (`\`, `"`, newline).

@@ -1,0 +1,72 @@
+# Gatehouse monitoring stack (optional, Prometheus + Grafana).
+#
+# Usage, from deploy/:
+#   docker compose -f docker-compose.yml -f monitoring/docker-compose.monitoring.yml --profile monitoring up -d
+#
+# Prometheus scrapes the api service at http://api:8787/metrics.
+# The bearer token is a compose secret, never inlined in any file:
+# set GATEHOUSE_METRICS_TOKEN_FILE to the absolute path of a file
+# holding the GATEHOUSE_METRICS_TOKEN value, e.g.:
+#   printf '%s' "$GATEHOUSE_METRICS_TOKEN" > /absolute/path/to/.metrics_token
+#   export GATEHOUSE_METRICS_TOKEN_FILE=/absolute/path/to/.metrics_token
+# Grafana admin password comes from GRAFANA_ADMIN_PASSWORD in the
+# environment (no default in this file). Both UIs bind 127.0.0.1 on
+# the host only; nothing here is public.
+# Network: the 'gatehouse' network from the main compose file. The
+# main file defines it as a named (non-default) network, so this file
+# joins that same network by name; no default-network assumption made.
+#
+# NOT verified: Docker is not available on this host, so this stack
+# was never started (see README.md).
+
+name: gatehouse
+
+services:
+  prometheus:
+    image: 'prom/prometheus:v2.55.1'
+    profiles:
+      - monitoring
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+    ports:
+      - '127.0.0.1:9090:9090'
+    volumes:
+      - './prometheus.yml:/etc/prometheus/prometheus.yml:ro'
+      - 'prometheus-data:/prometheus'
+    secrets:
+      - gatehouse_metrics_token
+    restart: unless-stopped
+    networks:
+      - gatehouse
+
+  grafana:
+    image: 'grafana/grafana:11.5.2'
+    profiles:
+      - monitoring
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: '${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD}'
+      GF_AUTH_ANONYMOUS_ENABLED: 'false'
+    ports:
+      - '127.0.0.1:3000:3000'
+    volumes:
+      - 'grafana-data:/var/lib/grafana'
+      - './grafana/provisioning:/etc/grafana/provisioning:ro'
+      - './grafana/dashboards:/var/lib/grafana/dashboards:ro'
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+    networks:
+      - gatehouse
+
+networks:
+  gatehouse:
+
+volumes:
+  prometheus-data:
+  grafana-data:
+
+secrets:
+  gatehouse_metrics_token:
+    file: '${GATEHOUSE_METRICS_TOKEN_FILE:?set GATEHOUSE_METRICS_TOKEN_FILE to the absolute path of a file holding GATEHOUSE_METRICS_TOKEN}'

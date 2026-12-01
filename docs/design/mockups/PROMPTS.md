@@ -1,0 +1,20 @@
+# Mockup prompts
+
+No image-generation tool was available when this project was built, so no images exist yet. Generate one image per prompt (not a collage) and save them next to this file as `overview.png`, `service-catalog.png`, `publish-service.png`, `dns-providers.png`, `nodes-health.png`. Mockups are visual references only: they are not evidence that any feature works.
+
+Direction for all five: dark-first professional infrastructure control plane, neutral dark slate surfaces, restrained accents, compact tables, strong hierarchy, desktop-first, 16:9, operational software and not a landing page.
+
+## A. Overview (`overview.png`)
+Design a high-fidelity desktop UI screenshot for a self-hosted infrastructure control panel named Gatehouse. Dark professional interface, 16:9 composition. Show a compact left navigation sidebar, top header, system health summary, published services count, private versus public route statistics, connected DNS providers, Tailscale node health, Traefik status, TLS certificate status, recent deployment activity, and pending changes. Include realistic infrastructure information architecture and clear status indicators. Sophisticated dark slate surfaces, restrained accent colors, crisp typography, precise alignment, information-dense but readable. This is an operational software dashboard, not a landing page.
+
+## B. Service catalog (`service-catalog.png`)
+Design a high-fidelity desktop UI screenshot for Gatehouse, a self-hosted reverse proxy and service orchestration application. Show a service inventory table with columns for service name, machine, discovery source, endpoint, health, exposure policy, and actions. Include filters for machine, health, and exposure. Show example services such as Jupyter, Vaultwarden, and development applications as fictional sample data. Include discovery status and a clear distinction between discovered and published services. Dark professional infrastructure dashboard, restrained accent colors, clean typography, readable compact rows, 16:9.
+
+## C. Publish service and deployment preview (`publish-service.png`)
+Design a high-fidelity deployment workflow screenshot for Gatehouse. Show a two-column desktop layout. Left column: selected service, backend machine, port, domain selector, subdomain input, ingress selector, access policy selection for Private Tailscale, Public Tunnel, or Direct Public, and TLS settings. Right column: a detailed deployment preview showing DNS changes, reverse proxy route, target endpoint, ingress path, certificate configuration, and security checks. Include a validation checklist, warning states, and an explicit Deploy button. Make the difference between preview and actual deployment visually unmistakable. Dark professional infrastructure UI, crisp hierarchy, 16:9.
+
+## D. DNS provider connections (`dns-providers.png`)
+Design a high-fidelity Gatehouse DNS integrations management screen. Show provider cards for Cloudflare, Porkbun, Namecheap, AWS Route 53, and DigitalOcean. Include connected and disconnected states, masked credential indicators, available domain zones, permission status, credential validation, and last synchronization timestamps. Show a safe add-provider workflow with an explicit credential validation step. Never display real credentials. Dark professional infrastructure management interface, clean card layouts, restrained colors, 16:9.
+
+## E. Nodes and Tailscale health (`nodes-health.png`)
+Design a high-fidelity Gatehouse infrastructure nodes screen. Show a machine inventory including Linux nodes, a Windows discovery-only host, Docker environments, and Tailscale devices. Display hostname, operating system, node agent status, Tailscale connectivity, last heartbeat, discovered service count, and reachability. Include a network topology panel connecting the Gatehouse control plane, nodes, private services, and public ingress. Clearly distinguish verified connectivity from unknown or unavailable states. Dark professional infrastructure management dashboard, compact data-rich design, 16:9.

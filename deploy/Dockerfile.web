@@ -1,0 +1,17 @@
+# Gatehouse web UI — build context is the repo root.
+# Build stage: Node + Vite. Runtime: nginx serving the static build and
+# proxying /api to the API, adding the bearer token server-side (same as
+# the Vite dev proxy in apps/web/vite.config.ts), so no token is ever in
+# the browser bundle. GATEHOUSE_API_TOKEN is required at run time.
+FROM node:26-alpine AS build
+WORKDIR /app/apps/web
+COPY apps/web/package.json apps/web/package-lock.json ./
+RUN npm ci
+COPY apps/web ./
+RUN npm run build
+FROM nginx:alpine
+COPY --from=build /app/apps/web/dist /usr/share/nginx/html
+COPY deploy/web/nginx.conf.template /etc/nginx/templates/default.conf.template
+ENV GATEHOUSE_API_URL=http://api:8787
+EXPOSE 80
+CMD exec nginx -g 'daemon off;'

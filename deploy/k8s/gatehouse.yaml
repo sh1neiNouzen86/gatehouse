@@ -1,0 +1,132 @@
+# Gatehouse on Kubernetes (own namespace, one pod, ClusterIP only: nothing is exposed outside the cluster).
+# Data lives on the D drive (hostPath /mnt/d/services/gatehouse/data), like the other services on prodhost.
+# The tokens live in the Secret "gatehouse-env", created by deploy.ps1 / deploy.sh, never by this file.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gatehouse
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gatehouse
+  namespace: gatehouse
+---
+# Read-only discovery: list Services cluster-wide. No secrets, no pods, no writes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gatehouse-read-services
+rules:
+  - apiGroups: ['']
+    resources: ['services']
+    verbs: ['get', 'list']
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: gatehouse-read-services
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: gatehouse-read-services
+subjects:
+  - kind: ServiceAccount
+    name: gatehouse
+    namespace: gatehouse
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gatehouse-config
+  namespace: gatehouse
+data:
+  GATEHOUSE_LIVE_DNS: '0'
+  GATEHOUSE_HEALTH_INTERVAL: '30'
+  GATEHOUSE_RETENTION_HOURS: '24'
+  # Pod and service ranges of k3s / Rancher Desktop (10.42.0.0/16 and 10.43.0.0/16) so cluster services can be probed.
+  GATEHOUSE_PROBE_ALLOW: '10.0.0.0/8'
+  GATEHOUSE_KUBERNETES_SYNC_SECONDS: '120'
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gatehouse
+  namespace: gatehouse
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate   # SQLite on a ReadWriteOnce volume: never two pods at once
+  selector:
+    matchLabels:
+      app: gatehouse
+  template:
+    metadata:
+      labels:
+        app: gatehouse
+      annotations:
+        prometheus.io/scrape: 'true'
+        prometheus.io/port: '8787'
+        prometheus.io/path: /metrics
+    spec:
+      serviceAccountName: gatehouse
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gatehouse
+          image: gatehouse:local
+          imagePullPolicy: Never   # built on the node (deploy script); change this if you push to a registry
+          ports:
+            - name: http
+              containerPort: 8787
+          envFrom:
+            - configMapRef:
+                name: gatehouse-config
+            - secretRef:
+                name: gatehouse-env
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ['ALL']
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        # Follows the host's D drive setup: every service keeps its data under D:\services\<app>, which the Rancher Desktop
+        # distro mounts at /mnt/d/services/<app> (9p, folders are 0777). deploy.ps1 creates the folder from the Windows side first.
+        - name: data
+          hostPath:
+            path: /mnt/d/services/gatehouse/data
+            type: Directory
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gatehouse
+  namespace: gatehouse
+spec:
+  type: ClusterIP
+  selector:
+    app: gatehouse
+  ports:
+    - name: http
+      port: 8787
+      targetPort: http

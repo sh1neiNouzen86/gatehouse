@@ -1,0 +1,133 @@
+import { useCallback, useEffect, useState } from 'react'
+
+export class ApiError extends Error {
+  code: string
+  status: number
+  constructor(code: string, message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.code = code
+    this.status = status
+  }
+}
+
+export type NodeStatus = 'unknown' | 'online' | 'offline'
+export type Health = 'unknown' | 'healthy' | 'unhealthy'
+export type Classification = 'safe' | 'sensitive' | 'unknown'
+export type Exposure = 'private' | 'public'
+export type Access = 'private' | 'public' | 'public_auth'
+export type Ingress = 'tailscale' | 'tunnel' | 'direct'
+
+export interface Overview { nodes: number; services: number; private_services: number; public_services: number; deployments_active: number; dns_connections: number; pending_approval: number }
+export interface Node { id: string; name: string; os: 'linux' | 'windows' | 'other'; address: string; tailscale_ip?: string | null; kind: 'agent' | 'discovery_only'; status: NodeStatus; last_heartbeat?: string | null; created_at: string }
+export interface Service { id: string; name: string; node_id: string; node_name?: string | null; address?: string | null; port: number; protocol: 'http' | 'https' | 'tcp'; source: 'manual' | 'docker' | 'process' | 'tailscale' | 'kubernetes'; classification: Classification; classification_reason?: string | null; health: Health; exposure: Exposure; notes?: string | null; created_at: string }
+export interface DnsConnection { id: string; provider: string; label: string; credential_hint: string; status: 'unvalidated' | 'valid' | 'invalid'; created_at: string }
+export interface Domain { id: string; zone: string; dns_connection_id: string; provider?: string | null; created_at: string }
+export interface Deployment { id: string; service_id: string; service_name?: string | null; hostname?: string | null; ingress: Ingress; access: Access; state: string; errors: string[]; revision?: string | null; created_at: string; updated_at: string }
+export interface DnsChange { action: string; type: string; name: string; content: string }
+export interface Conflict { kind: string; hostname: string; route_ids: string[]; detail: string }
+export interface Check { name: string; ok: boolean; detail: string }
+export interface Preview { service?: string | null; backend?: string | null; hostname: string; dns_provider?: string | null; dns_changes: DnsChange[]; ingress: Ingress; tls?: string | null; access: Access; status?: string | null; traefik_yaml: string; conflicts: Conflict[]; checks: Check[] }
+export interface AuditEvent { id: string; at: string; actor: string; action: string; target_type: string; target_id?: string | null; detail?: Record<string, unknown> | string | null }
+export interface Version { name: string; version: string }
+
+const TOKEN_KEY = 'gatehouse.token'
+export const UNAUTHORIZED_EVENT = 'gatehouse:unauthorized'
+
+// The API token is typed in on the sign-in screen and kept for this browser tab only (sessionStorage).
+// In development the Vite proxy adds the token itself, so this never triggers there.
+export function getToken(): string {
+  try { return sessionStorage.getItem(TOKEN_KEY) ?? '' } catch { return '' }
+}
+
+export function setToken(token: string): void {
+  try {
+    if (token) sessionStorage.setItem(TOKEN_KEY, token)
+    else sessionStorage.removeItem(TOKEN_KEY)
+  } catch { /* storage unavailable: the token then lives only until the next reload */ }
+}
+
+export function signOut(): void {
+  setToken('')
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+}
+
+export async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response
+  const token = getToken()
+  try {
+    res = await fetch(path, {
+      ...init,
+      headers: { ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(init?.headers ?? {}) },
+    })
+  } catch {
+    throw new ApiError('network', 'Network error: could not reach the API', 0)
+  }
+  let data: unknown = null
+  const text = await res.text()
+  if (text) { try { data = JSON.parse(text) } catch { data = text } }
+  if (!res.ok) {
+    if (res.status === 401 && typeof window !== 'undefined') window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+    const err = data as { error?: { code?: string; message?: string } } | null
+    throw new ApiError(err?.error?.code ?? 'error', err?.error?.message ?? ('Request failed: ' + res.status), res.status)
+  }
+  return data as T
+}
+
+export const api = {
+  getHealth: () => req<{ status: string }>('/health'),
+  getVersion: () => req<Version>('/version'),
+  getOverview: () => req<Overview>('/api/v1/overview'),
+  listNodes: () => req<Node[]>('/api/v1/nodes'),
+  createNode: (body: { name: string; os: string; address: string; tailscale_ip?: string; kind: string }) => req<Node>('/api/v1/nodes', { method: 'POST', body: JSON.stringify(body) }),
+  deleteNode: (id: string) => req<{ archived: boolean }>('/api/v1/nodes/' + id, { method: 'DELETE' }),
+  listServices: (q?: { exposure?: string; health?: string; node_id?: string }) => {
+    const p = new URLSearchParams()
+    if (q?.exposure) p.set('exposure', q.exposure)
+    if (q?.health) p.set('health', q.health)
+    if (q?.node_id) p.set('node_id', q.node_id)
+    const s = p.toString()
+    return req<Service[]>('/api/v1/services' + (s ? '?' + s : ''))
+  },
+  getService: (id: string) => req<Service>('/api/v1/services/' + id),
+  createService: (body: { name: string; node_id: string; port: number; protocol: string; source: string }) => req<Service>('/api/v1/services', { method: 'POST', body: JSON.stringify(body) }),
+  updateService: (id: string, body: { name?: string; health?: string; notes?: string }) => req<Service>('/api/v1/services/' + id, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteService: (id: string) => req<{ archived: boolean }>('/api/v1/services/' + id, { method: 'DELETE' }),
+  listDnsConnections: () => req<DnsConnection[]>('/api/v1/dns-connections'),
+  createDnsConnection: (body: { provider: string; label: string; credential: string }) => req<DnsConnection>('/api/v1/dns-connections', { method: 'POST', body: JSON.stringify(body) }),
+  deleteDnsConnection: (id: string) => req<{ deleted: boolean }>('/api/v1/dns-connections/' + id, { method: 'DELETE' }),
+  listDomains: () => req<Domain[]>('/api/v1/domains'),
+  createDomain: (body: { zone: string; dns_connection_id: string }) => req<Domain>('/api/v1/domains', { method: 'POST', body: JSON.stringify(body) }),
+  listDeployments: () => req<Deployment[]>('/api/v1/deployments'),
+  getDeployment: (id: string) => req<Deployment>('/api/v1/deployments/' + id),
+  createDeployment: (body: { service_id: string; domain_id: string; subdomain: string; ingress: string; access: string }) => req<Deployment>('/api/v1/deployments', { method: 'POST', body: JSON.stringify(body) }),
+  getPreview: (id: string) => req<Preview>('/api/v1/deployments/' + id + '/preview'),
+  validateDeployment: (id: string) => req<Deployment>('/api/v1/deployments/' + id + '/validate', { method: 'POST' }),
+  approveDeployment: (id: string, body: { approved_by: string; reviewed?: boolean }) => req<Deployment>('/api/v1/deployments/' + id + '/approve', { method: 'POST', body: JSON.stringify(body) }),
+  applyDeployment: (id: string) => req<Deployment>('/api/v1/deployments/' + id + '/apply', { method: 'POST' }),
+  rollbackDeployment: (id: string) => req<Deployment>('/api/v1/deployments/' + id + '/rollback', { method: 'POST' }),
+  disableDeployment: (id: string) => req<Deployment>('/api/v1/deployments/' + id + '/disable', { method: 'POST' }),
+  emergencyDisablePublic: () => req<{ disabled: number }>('/api/v1/emergency/disable-public', { method: 'POST' }),
+  listAudit: (limit = 100) => req<AuditEvent[]>('/api/v1/audit?limit=' + limit),
+}
+
+export function useApi<T>(fn: () => Promise<T>, deps: unknown[] = []) {
+  const [data, setData] = useState<T | null>(null)
+  const [error, setError] = useState<ApiError | null>(null)
+  const [loading, setLoading] = useState(true)
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try { setData(await fn()) } catch (e) { setError(e instanceof ApiError ? e : new ApiError('error', String(e), 0)) } finally { setLoading(false) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps)
+  useEffect(() => { let live = true; setLoading(true); fn().then((d) => { if (live) setData(d) }).catch((e) => { if (live) setError(e instanceof ApiError ? e : new ApiError('error', String(e), 0)) }).finally(() => { if (live) setLoading(false) }); return () => { live = false } }, deps)
+  return { data, error, loading, reload: load }
+}
+
+/** Audit detail arrives as a JSON object (already redacted by the API); show it as `key: value` pairs. */
+export function formatDetail(detail: AuditEvent['detail']): string {
+  if (!detail) return ''
+  if (typeof detail === 'string') return detail
+  return Object.entries(detail).map(([key, value]) => key + ': ' + (typeof value === 'string' ? value : JSON.stringify(value))).join(', ')
+}

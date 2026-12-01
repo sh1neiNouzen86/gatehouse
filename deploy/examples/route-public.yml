@@ -1,0 +1,26 @@
+# Example of a generated Traefik dynamic file for a PUBLIC deployment.
+# Same shape as apps/api/app/deploy.py + gatehouse_proxy.traefik produce:
+# router gh-<deployment-id>, websecure + letsencrypt, backend service,
+# no access middleware, so anyone on the internet can reach it.
+# Replace the hostname and backend url with real values.
+# Do not drop this file into the dynamic dir as-is: files there are owned
+# by Gatehouse and applying a deployment overwrites them. Copy it there
+# only to test Traefik routing by hand, then remove it.
+# For a public_auth deployment the router also gets:
+#   middlewares: [gh-auth]
+# and a middlewares section with gh-auth basicAuth usersFile
+# /etc/traefik/users (create that file with htpasswd first).
+http:
+  routers:
+    gh-example-public:
+      rule: 'Host(`app.example.com`)'
+      entryPoints:
+        - websecure
+      service: gh-example-public
+      tls:
+        certResolver: letsencrypt
+  services:
+    gh-example-public:
+      loadBalancer:
+        servers:
+          - url: 'http://100.64.0.5:8080'

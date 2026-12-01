@@ -1,0 +1,120 @@
+"""Behavior tests for the riskiest API guarantees. Everything runs against a temp data dir."""
+import logging
+import os
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+
+TOKEN = "test-api-token"
+SECRET = "SUPERSECRETCREDENTIAL1234"
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # keep a developer's .env out of the test
+    monkeypatch.setenv("GATEHOUSE_API_TOKEN", TOKEN)
+    monkeypatch.setenv("GATEHOUSE_AGENT_TOKEN", "test-agent-token")
+    monkeypatch.setenv("GATEHOUSE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("GATEHOUSE_DATABASE_URL", f"sqlite:///{tmp_path}/test.db")
+    monkeypatch.setenv("GATEHOUSE_TRAEFIK_DYNAMIC_DIR", str(tmp_path / "dynamic"))
+    monkeypatch.setenv("GATEHOUSE_LIVE_DNS", "0")
+    monkeypatch.setenv("GATEHOUSE_PROXY_ADDRESS", "100.64.0.1")
+    monkeypatch.setenv("GATEHOUSE_HEALTH_INTERVAL", "0")  # no background probing in tests
+    with TestClient(create_app(), headers={"Authorization": f"Bearer {TOKEN}"}) as c:
+        yield c
+
+
+def seed(c, port=8080, protocol="http", name="whoami"):
+    node = c.post("/api/v1/nodes", json={"name": "n1", "os": "linux", "address": "127.0.0.1", "kind": "agent"})
+    node_id = node.json()["id"] if node.status_code == 201 else c.get("/api/v1/nodes").json()[0]["id"]
+    svc = c.post("/api/v1/services", json={"name": name, "node_id": node_id, "port": port, "protocol": protocol, "source": "manual"})
+    dns = c.post("/api/v1/dns-connections", json={"provider": "cloudflare", "label": "t", "credential": SECRET})
+    dom = c.post("/api/v1/domains", json={"zone": "example.com", "dns_connection_id": dns.json()["id"]})
+    return svc.json(), dom.json(), dns
+
+
+def deploy(c, svc, dom, sub, access="private", ingress="tailscale"):
+    return c.post("/api/v1/deployments", json={"service_id": svc["id"], "domain_id": dom["id"], "subdomain": sub, "ingress": ingress, "access": access})
+
+
+def test_auth_is_required_and_health_is_open(client):
+    anonymous = TestClient(client.app)
+    assert anonymous.get("/health").json() == {"status": "ok"}
+    assert anonymous.get("/api/v1/overview").status_code == 401
+    assert anonymous.get("/api/v1/overview", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert client.get("/api/v1/overview").status_code == 200
+
+
+def test_new_services_are_private_and_sensitive_ones_cannot_deploy(client):
+    svc, dom, _ = seed(client)
+    assert svc["exposure"] == "private" and svc["classification"] == "safe"
+    pg = client.post("/api/v1/services", json={"name": "db", "node_id": svc["node_id"], "port": 5432, "protocol": "tcp", "source": "manual"}).json()
+    assert pg["classification"] == "sensitive" and pg["exposure"] == "private"
+    refused = deploy(client, pg, dom, "db")
+    assert refused.status_code == 422
+    assert refused.json()["error"]["code"] == "validation_error"
+
+
+def test_deployment_needs_approval_and_only_writes_owned_files(client, tmp_path):
+    svc, dom, _ = seed(client)
+    dep = deploy(client, svc, dom, "whoami").json()
+    path = tmp_path / "dynamic" / f"gh-{dep['id']}.yml"
+    assert client.post(f"/api/v1/deployments/{dep['id']}/apply").status_code == 409  # DRAFT
+    assert client.post(f"/api/v1/deployments/{dep['id']}/validate").json()["state"] == "READY_FOR_APPROVAL"
+    assert client.post(f"/api/v1/deployments/{dep['id']}/apply").status_code == 409  # not approved
+    assert not path.exists()
+    assert client.post(f"/api/v1/deployments/{dep['id']}/approve", json={"approved_by": "owner"}).json()["state"] == "APPROVED"
+    assert client.post(f"/api/v1/deployments/{dep['id']}/apply").json()["state"] == "ACTIVE"
+    assert path.read_text().startswith("# managed-by=gatehouse")
+    assert "gh-private-only" in path.read_text()  # private routes carry the Tailscale allow-list
+    assert client.post(f"/api/v1/deployments/{dep['id']}/disable").json()["state"] == "DISABLED"
+    assert not path.exists()
+
+
+def test_credentials_never_leak_in_responses_or_logs(client, caplog):
+    with caplog.at_level(logging.DEBUG):
+        _, _, dns = seed(client)
+        everything = [dns.text, client.get("/api/v1/dns-connections").text, client.get("/api/v1/audit").text, client.get("/api/v1/domains").text]
+    assert dns.json()["credential_hint"] == "****1234"
+    assert all(SECRET not in text for text in everything)
+    assert SECRET not in caplog.text
+
+
+def test_emergency_disable_removes_public_routes_and_everything_is_audited(client, tmp_path):
+    svc, dom, _ = seed(client)
+    dep = deploy(client, svc, dom, "pub", access="public", ingress="direct").json()
+    client.post(f"/api/v1/deployments/{dep['id']}/validate")
+    client.post(f"/api/v1/deployments/{dep['id']}/approve", json={"approved_by": "owner"})
+    assert client.post(f"/api/v1/deployments/{dep['id']}/apply").json()["state"] == "ACTIVE"
+    assert os.listdir(tmp_path / "dynamic")
+    assert client.post("/api/v1/emergency/disable-public").json() == {"disabled": 1}
+    assert os.listdir(tmp_path / "dynamic") == []
+    assert client.get(f"/api/v1/deployments/{dep['id']}").json()["state"] == "DISABLED"
+    actions = {e["action"] for e in client.get("/api/v1/audit").json()}
+    assert len(actions) >= 4
+
+
+def test_monitoring_reports_probe_and_traffic_data_and_metrics_need_auth(client):
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy.orm import Session
+
+    from app.db import get_engine
+    from app.models import ProbeSample, TrafficBucket
+
+    svc, _, _ = seed(client)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    with Session(bind=get_engine()) as db:
+        db.add(ProbeSample(service_id=svc["id"], at=now - timedelta(minutes=2), up=True, status_code=200, total_ms=10.0, connect_ms=2.0, ttfb_ms=7.0))
+        db.add(ProbeSample(service_id=svc["id"], at=now - timedelta(minutes=1), up=False, status_code=None, error="timeout"))
+        db.add(TrafficBucket(service_id=svc["id"], minute=now.replace(second=0, microsecond=0), requests=10, errors=1, duration_sum_ms=100.0, duration_max_ms=30.0))
+        db.commit()
+    row = client.get("/api/v1/monitor/services?window=1h").json()[0]
+    assert row["uptime_pct"] == 50.0 and row["probes"] == 2 and row["requests"] == 10 and row["error_rate_pct"] == 10.0
+    assert client.get("/api/v1/monitor/services?window=2d").status_code == 422
+    anonymous = TestClient(client.app)
+    assert anonymous.get("/metrics").status_code == 401
+    text = client.get("/metrics").text
+    assert 'gatehouse_service_up{service="whoami"' in text and 'gatehouse_service_requests_1h{service="whoami"} 10' in text
