@@ -1,5 +1,5 @@
 # Build the Gatehouse image on this machine and deploy it to Kubernetes (Rancher Desktop / k3s with the Docker engine).
-# Usage (PowerShell): deploy\k8s\deploy.ps1 [-Context rancher-desktop] [-DataDir D:\services\gatehouse\data] [-SkipBuild] [-DryRun]
+# Usage (PowerShell): deploy\k8s\deploy.ps1 [-Context rancher-desktop] [-DataDir D:\services\gatehouse\data] [-Pull] [-SkipBuild] [-DryRun]
 # Changes only: a local image "gatehouse:local", and in the "gatehouse" namespace the objects in gatehouse.yaml plus the
 # cluster-wide read-only ClusterRole/Binding that lists Services, and the data folder (default D:\services\gatehouse\data,
 # mounted into the pod as /mnt/d/services/gatehouse/data like the other services on this host). It creates the Secret
@@ -9,6 +9,7 @@ param(
     [string]$Context = 'rancher-desktop',
     [string]$Image = 'gatehouse:local',
     [string]$DataDir = 'D:\services\gatehouse\data',
+    [switch]$Pull,       # git pull --ff-only in the source checkout first
     [switch]$SkipBuild,
     [switch]$DryRun,
     [string]$SourceDir = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -29,7 +30,10 @@ if ($DataDir -notmatch '^[A-Za-z]:\\') { throw 'DataDir must be a Windows path s
 $hostPath = '/mnt/' + $DataDir.Substring(0, 1).ToLower() + '/' + ($DataDir.Substring(3) -replace '\\', '/').Trim('/')
 $manifestText = (Get-Content -Raw -LiteralPath $manifestFile).Replace('/mnt/d/services/gatehouse/data', $hostPath)
 $dockerfile = Join-Path $PSScriptRoot 'Dockerfile'
-if (-not (Test-Path (Join-Path $SourceDir 'apps\web\dist\index.html'))) { throw 'apps\web\dist is missing: build the web UI first or use the bundle that includes it.' }
+if ($Pull) {
+    $rc = Invoke-Native 'git' @('-C', $SourceDir, 'pull', '--ff-only')
+    if ($rc -ne 0) { throw 'git pull --ff-only failed' }
+}
 if ($DryRun) {
     Write-Host ('[DryRun] Would use kube context ' + $Context + ' and build ' + $Image + ' from ' + $SourceDir)
     Write-Host '[DryRun] Would apply the namespace, then create Secret gatehouse-env (random tokens) if missing, then apply gatehouse.yaml and wait for the rollout.'

@@ -13,7 +13,8 @@ Then reach it privately with a port-forward and sign in with the API token from 
 
 What it does:
 
-- Image `gatehouse:local` is built with the node's Docker engine (`Dockerfile`, build context = repo root with `apps/web/dist` built).
+- Image `gatehouse:local` is built with the node's Docker engine (`Dockerfile`: a Node stage builds the UI, build context = repo root,
+  so a plain git checkout is enough). `deploy.ps1 -Pull` runs `git pull --ff-only` first.
   `imagePullPolicy: Never` because nothing is pushed to a registry.
 - `GATEHOUSE_KUBERNETES_SYNC_SECONDS=120` makes the pod list the cluster's Services (never secrets) and register them as private
   Gatehouse services, so the Monitor page probes every one of them (HTTP(S) timings, or a TCP connect for other ports).
