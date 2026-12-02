@@ -32,7 +32,11 @@ def heartbeat(payload: HeartbeatRequest, db: Session = Depends(get_db)):
     for item in payload.services:
         existing = db.query(Service).filter(Service.node_id == node.id, Service.name == item.name, Service.port == item.port, Service.archived == False).first()
         if existing is not None:
-            existing.health = 'healthy'
+            if item.protocol in ('http', 'https') and existing.protocol != item.protocol:
+                existing.protocol = item.protocol
+                classification, reason = classify(item.name, item.port, item.protocol)
+                existing.classification = classification
+                existing.classification_reason = reason
             accepted += 1
             continue
         classification, reason = classify(item.name, item.port, item.protocol)

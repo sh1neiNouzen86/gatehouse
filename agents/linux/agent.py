@@ -6,6 +6,7 @@ import socket
 import time
 
 from common.client import send_heartbeat
+from gatehouse_discovery.detect import detect_protocol
 from gatehouse_discovery.docker import collect_docker
 from gatehouse_discovery.inventory import build_inventory
 from gatehouse_discovery.listeners import collect_listeners
@@ -21,7 +22,7 @@ def _env_int(name: str, default: int) -> int:
 def run_cycle(base_url: str, token: str, node_name: str) -> dict:
     listeners, listener_warning = collect_listeners()
     docker_services, docker_warning = collect_docker()
-    inventory = build_inventory(listeners, docker_services)
+    inventory = build_inventory(listeners, docker_services, detect=detect_protocol)
     warnings = [w for w in (listener_warning, docker_warning) if w]
     accepted = None
     if token:

@@ -18,6 +18,8 @@ def classify(name: str, port: int, protocol: str) -> tuple[str, str]:
     if port in SENSITIVE_PORTS:
         return "sensitive", f"port {port} is {SENSITIVE_PORTS[port]}"
     lowered = name.lower()
+    if lowered == 'ssh':
+        return 'unknown', 'ssh client forward: review what it forwards'
     for word in SENSITIVE_KEYWORDS:
         if word in lowered:
             return "sensitive", f"name contains '{word}'"
