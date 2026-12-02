@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -111,11 +112,13 @@ def apply_deployment_endpoint(deployment_id: str, db: Session = Depends(get_db))
     deployment = _get_deployment(db, deployment_id)
     if deployment.state != 'APPROVED':
         raise HTTPException(status_code=409, detail='cannot apply from ' + deployment.state)
-    try:
-        transition(deployment, 'APPLYING')
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+    claimed = db.query(Deployment).filter(Deployment.id == deployment_id, Deployment.state == 'APPROVED').update({Deployment.state: 'APPLYING', Deployment.updated_at: datetime.now(timezone.utc)}, synchronize_session=False)
+    if claimed != 1:
+        db.rollback()
+        current = db.query(Deployment).filter(Deployment.id == deployment_id).first()
+        raise HTTPException(status_code=409, detail='cannot apply from ' + (current.state if current is not None else 'unknown'))
     db.commit()
+    db.refresh(deployment)
     result = apply_deployment(db, deployment)
     audit.record(db, 'api', 'deployment.apply', 'deployment', deployment.id, {'state': result.state, 'dns': 'on' if get_settings().gatehouse_live_dns else 'skipped (dry run)'})
     return deployment_out(result)
