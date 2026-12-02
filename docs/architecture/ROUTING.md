@@ -1,0 +1,96 @@
+# Routing
+
+How a deployment becomes a Traefik route, and what each part really does. Sources: `packages/proxy-engine/gatehouse_proxy/traefik.py`, `apps/api/app/deploy.py`, `deploy/traefik/traefik.yml`, `deploy/examples/`. Verification status is at the end; read it before relying on any claim here.
+
+## What Gatehouse writes
+
+One file per deployment: `<GATEHOUSE_TRAEFIK_DYNAMIC_DIR>/gh-<deployment-id>.yml`. The id is a server-generated `uuid4` (`app/models.py`), so the path is never built from user input. The file starts with the header `# managed-by=gatehouse — do not edit by hand` and holds YAML from `yaml.safe_dump(sort_keys=True)`.
+
+Shape of a private route (`build_dynamic_config`):
+
+```yaml
+http:
+  routers:
+    gh-<id>:
+      rule: Host(`app.example.com`)
+      entryPoints: [websecure]
+      service: gh-<id>
+      tls: {certResolver: letsencrypt}
+      middlewares: [gh-private-only]
+  services:
+    gh-<id>:
+      loadBalancer: {servers: [{url: 'http://<address>:<port>'}]}
+  middlewares:
+    gh-private-only:
+      ipAllowList: {sourceRange: ['100.64.0.0/10']}
+```
+
+Every router, service and middleware Gatehouse writes is named `gh-...`. `validate_config` rejects a config containing any other name, so Gatehouse cannot write into a router it does not own.
+
+## Access modes
+
+| `access` | Middleware | What it means |
+|---|---|---|
+| `private` | `gh-private-only`: `ipAllowList` of `100.64.0.0/10` | Only requests whose **source address** is in the Tailscale range are served. This is an address check at Traefik, not a network boundary: if Traefik sits behind another proxy or NAT that rewrites the source address, the check sees that address instead. |
+| `public` | none | Served to anyone who can reach the entry point. |
+| `public_auth` | `gh-auth`: `basicAuth` with `usersFile: /etc/traefik/users` | Needs that file inside the Traefik container. It is **not shipped**; create it with `htpasswd` first (`deploy/traefik/traefik.yml`). |
+
+Any other `access` value makes the generator raise (`invalid access`); it never falls back to "no middleware".
+
+## Ingress
+
+`ingress` (`tailscale`, `tunnel`, `direct`) is stored on the deployment and copied into `RouteSpec`, but **the generator does not read it**: all three produce the same file. It only changes the preview:
+
+- `tunnel`: the preview adds the check "tunnel route" and proposes no DNS change. The owner adds the hostname to the existing tunnel by hand; Gatehouse never writes to it.
+- `tailscale` and `direct`: the preview proposes one DNS change, an `A` record for the hostname pointing at `GATEHOUSE_PROXY_ADDRESS`, and adds the check "proxy address configured". An empty address fails that check, which blocks approval.
+
+Nothing stops `public` access with `tailscale` ingress. The API accepts it, and the record would point at a tailnet address.
+
+## Entry points and TLS
+
+Every route is built with `tls=True`: entry point `websecure` and `certResolver: letsencrypt`. The `web` entry point is never used by a generated route. The names `websecure` and `letsencrypt` must exist in the Traefik static config; `deploy/traefik/traefik.yml` defines them, with an ACME **HTTP-01** challenge on `web`.
+
+### Open decision: certificates for private hostnames
+
+HTTP-01 makes Let's Encrypt connect to the hostname on public port 80. A private route's hostname points at a Tailscale address (`100.64.0.0/10`), which the public internet cannot reach, so issuance for such a hostname cannot complete with the shipped static config. This is reasoning from how HTTP-01 works, not something that was run: no Traefik has served a Gatehouse file. Options are a DNS-01 challenge (Traefik then needs DNS credentials of its own), or Tailscale-issued certificates. This needs an owner decision (`docs/DECISIONS.md` item 8). Until then acceptance item 8 stays NOT VERIFIED.
+
+## Backends
+
+The backend is `<protocol>://<address>:<port>` from the service row (`build_route_spec`). `address` is the node's Tailscale address or address, or the ClusterIP for a Kubernetes service. The generated route only works if the machine running Traefik can reach that address.
+
+`is_valid_backend_url` accepts only `http` or `https`, no credentials, no whitespace or control characters, a path of `''` or `/`, no query or fragment, a port from 1 to 65535, and a host that is an IP address or a list of valid DNS labels. A `tcp` service therefore fails validation with `invalid backend_url`: the router is an HTTP router and cannot serve it. Every service the Linux and Windows agents report is `tcp`, so none of them can be published today.
+
+## Validation and conflicts
+
+Order of checks in `validate_deployment` (details in `DEPLOYMENT_LIFECYCLE.md`):
+
+1. The service exists and is not classified `sensitive`.
+2. `is_valid_hostname`: lower-case, at least two DNS labels, each matched with `fullmatch` (a trailing newline used to pass), last label not all digits, 253 characters at most. This is what keeps a hostname from changing the Traefik rule.
+3. `detect_conflicts` over the deployments that are `ACTIVE` or `APPROVED`, plus this one:
+   - `invalid_hostname`
+   - `duplicate_hostname`: the same hostname on two routes.
+   - `unsafe_backend`: a link-local, unspecified or multicast host (this includes decimal and hex shorthand such as `2852039166`, which a C resolver reads as an address), or a sensitive port. The generator itself does not check this; the guard is the conflict check, which runs before approval and again inside apply.
+4. `build_dynamic_config` then `validate_config`: the `gh-` prefix and a valid id suffix on every name, a router rule that is exactly `Host(`<valid hostname>`)`, every router pointing at an existing service and middleware, and every service having at least one server with a valid URL.
+
+Conflict detection only knows other Gatehouse deployments in those two states. It does not read hand-made files in the dynamic directory, other Traefik providers, or the tunnel's hostnames. `gatehouse_ingress.cloudflare_tunnel.hostname_conflicts` exists for the last case but **nothing calls it**.
+
+## Writing, reverting and removing
+
+- `write_atomic` writes a temporary file in the same directory and `os.replace`s it onto the target, so Traefik never reads a half-written file. The result is mode `0600`, so the Traefik process must be able to read files owned by the API user (it is root in the shipped compose file).
+- Each apply stores the same text in `RevisionStore` (`<data>/revisions/<deployment-id>/`): files named `<n>-<rev>.yml`, where `<rev>` is the first 12 hex characters of the SHA-256 of the text. Because the id is a content hash, saving text identical to an earlier revision reuses that revision instead of appending, so the history is a set of distinct configs, not a log. Going from config A to B and back to A leaves two revisions, and "roll back" from A then has nothing earlier to restore.
+- Rollback restores the previous revision's text, or, for a first revision, deletes the file. Disable deletes the file. Both act only on that deployment's own file; other routes' files are not opened.
+- The `gh-private-only` and `gh-auth` middlewares are defined, identically, in every file that uses them. Whether Traefik's file provider accepts the same middleware name in several files without complaint was not run against a Traefik. The file provider's documented behaviour is to keep the first definition and log a warning for later ones, which is harmless for identical definitions; treat that as expected, not verified.
+
+## Verification status
+
+| Claim | Evidence | Level |
+|---|---|---|
+| Generated YAML for private, public and public-with-auth routes has the shape above | Unit tests and the preview in the live UI on the production host | unit, live (generation only) |
+| The generator refuses an invalid hostname (trailing newline, backtick injection), route id, access value, or backend URL (`tcp://`, credentials, path, no port) | Run directly, each case raised `ValueError` | integration (local) |
+| A link-local, shorthand-IP (`2852039166`, `0xa9fea9fe`) or sensitive-port backend is blocked | The generator **builds** these; `detect_conflicts` flags them `unsafe_backend`, which fails the "no conflicts" check before approval and again inside apply | integration (local) |
+| Apply writes only that deployment's file, disable removes only that file | Two routes on the production host, the other file byte-identical (sha256) | live |
+| Rollback of a first revision removes the file; rollback of a second restores revision 1 byte for byte | Local dev instance | integration (local) |
+| Traefik loads these files and serves the route | Not run: no Traefik consumes the data volume on the production host | NOT VERIFIED |
+| `private` blocks a non-tailnet client, allows a tailnet client | Not run | NOT VERIFIED |
+| A certificate is issued for a generated route | Not run; see the open decision above | NOT VERIFIED |
+| Shared middleware names across files are tolerated by Traefik | Not run | NOT VERIFIED |

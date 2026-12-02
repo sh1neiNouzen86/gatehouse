@@ -18,7 +18,9 @@
 
 ## Roll back or disable one deployment
 
-Deployments page: Roll back or Disable, available from ACTIVE, APPLY_FAILED and VERIFICATION_FAILED (`ALLOWED_TRANSITIONS` in `apps/api/app/deploy.py`). Generated Traefik files are `gh-<id>.yml` in the dynamic directory and carry the `managed-by=gatehouse` header; revisions are kept under `<data>/revisions/<id>`.
+Deployments page: Roll back or Disable, available from ACTIVE, APPLY_FAILED and VERIFICATION_FAILED (`ALLOWED_TRANSITIONS` in `apps/api/app/deploy.py`). Roll back restores the previous revision of that deployment, or, when it has only one revision, removes its route file. Disable removes the file. Either way only that deployment's file is touched, and the state ends as ROLLED_BACK or DISABLED; from any other state both return 409. Generated Traefik files are `gh-<id>.yml` in the dynamic directory and carry the `managed-by=gatehouse` header; revisions are kept under `<data>/revisions/<id>`.
+
+A deployment waiting in READY_FOR_APPROVAL cannot be cancelled: it can be approved or validated again, and nothing else. If one was created by mistake, never approve it and tell whoever owns the database.
 
 ## Backup and restore (Compose)
 

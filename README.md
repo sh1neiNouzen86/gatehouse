@@ -68,7 +68,7 @@ Access-log ingestion starts at the end of the log when the API starts, so traffi
 
 | Target | Files | Status |
 |---|---|---|
-| Kubernetes pod (Rancher Desktop / k3s), used for the production host | `deploy/k8s/` | See the verification note in `deploy/k8s/README.md` once recorded. |
+| Kubernetes pod (Rancher Desktop / k3s), used for the production host | `deploy/k8s/` | Running on the production host: UI, API, Kubernetes service discovery, health monitoring and approve/apply/disable verified live on 2026-12-02 (`deploy/k8s/README.md`). The running image predates the fixes in the working tree. |
 | Native Linux, no containers (systemd user service) | `deploy/native/` | Installed, started and removed on the dev machine. Traefik and Prometheus parts not run. |
 | Docker Compose (API, web, Traefik) | `deploy/docker-compose.yml` | Never started: Docker is not usable on the development host. Validated statically only. |
 | Optional Prometheus + Grafana | `deploy/monitoring/` | Never started, same reason. JSON and YAML parse. |
@@ -77,8 +77,10 @@ Access-log ingestion starts at the end of the log when the API starts, so traffi
 
 ## Limitations
 
-- DNS adapters: Cloudflare and Porkbun are exercised against mocks only. Namecheap, DigitalOcean and Route 53 have no tests; Route 53 request signing is unverified. Nothing has been run against a real provider.
+- DNS adapters: Cloudflare and Porkbun are exercised against mocks only. Namecheap, DigitalOcean and Route 53 have no saved tests; Route 53 request signing matched one published AWS example and has never signed a real request. Nothing has been run against a real provider. The API never creates, verifies or deletes a DNS record and never lists a provider's zones: zones are typed in. Details per provider: `docs/providers/`.
 - DNS ownership marker: the Cloudflare, Porkbun, DigitalOcean and Route 53 adapters refuse to change records they did not create (Route 53 uses a companion `_gatehouse.` TXT record; checked once against a mock transport, no saved test, never against AWS). Namecheap writes are disabled in code (its setHosts call replaces the whole host list and there is no ownership marker); it can still list zones and validate credentials.
-- No certificate issuance or public routing has been exercised end to end.
-- The existing `existing-tunnel` configuration could not be inspected from the development machine.
-- The suite is deliberately small (14 behavior tests).
+- No Traefik has served a generated file, no certificate has been issued, and no public route exists. Private hostnames probably cannot get a certificate with the shipped HTTP-01 challenge (`docs/DECISIONS.md` item 8). The certificate probe and the tunnel hostname check are libraries that nothing calls yet.
+- The existing `existing-tunnel` could not be inspected: it runs as a token-based Windows service with no local `config.yml` for Gatehouse to read. Gatehouse has no code path that writes to it, and the tunnel's resources were unchanged across this work.
+- Agent-discovered services are all `tcp`, which the HTTP router cannot serve, so none can be published yet.
+- A deployment in READY_FOR_APPROVAL cannot be cancelled, and the typed-hostname confirmation for public routes is enforced by the UI only.
+- The suite is deliberately small (14 tests: 13 Python, 1 web). Most checks reported in `docs/security/THREAT_MODEL.md` were run inline and are not in the suite.
