@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import os
+import socket
 import tempfile
 from dataclasses import dataclass
 import re
@@ -31,9 +32,49 @@ def is_valid_hostname(host):
     if not isinstance(host, str) or not host or len(host) > 253:
         return False
     labels = host.split('.')
-    if len(labels) < 2 or not all(_DNS_LABEL.match(label) for label in labels):
+    if len(labels) < 2 or not all(_DNS_LABEL.fullmatch(label) for label in labels):
         return False
     return not labels[-1].isdigit()
+
+
+_ROUTE_ID = re.compile(r'^[a-z0-9-]+$')
+_VALID_ACCESS = ('private', 'public', 'public_auth')
+
+
+def is_valid_route_id(route_id):
+    return isinstance(route_id, str) and bool(_ROUTE_ID.fullmatch(route_id))
+
+
+def is_valid_backend_url(url):
+    if not isinstance(url, str) or not url:
+        return False
+    if any(ord(c) <= 32 for c in url):
+        return False
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    if parsed.scheme not in ('http', 'https'):
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if not parsed.hostname:
+        return False
+    if parsed.path not in ('', '/') or parsed.query or parsed.fragment:
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if port is None or not 1 <= port <= 65535:
+        return False
+    host = parsed.hostname
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    return all(_DNS_LABEL.fullmatch(label) for label in host.split('.'))
 
 
 def build_dynamic_config(routes):
@@ -43,6 +84,12 @@ def build_dynamic_config(routes):
     for route in sorted(routes, key=lambda r: r.id):
         if not is_valid_hostname(route.hostname):
             raise ValueError('invalid hostname: refusing to build a router rule from it')
+        if not is_valid_route_id(route.id):
+            raise ValueError('invalid route id: refusing to build from it')
+        if route.access not in _VALID_ACCESS:
+            raise ValueError('invalid access: refusing to build from it')
+        if not is_valid_backend_url(route.backend_url):
+            raise ValueError('invalid backend_url: refusing to build from it')
         name = ROUTE_PREFIX + route.id
         router = {
             'rule': 'Host(`' + route.hostname + '`)',
@@ -79,7 +126,11 @@ def _is_unsafe_host(host):
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
-        return False
+        try:
+            # Shorthand IPv4 forms (decimal 2852039166, hex 0xa9fea9fe) that a C resolver reads as an address.
+            ip = ipaddress.ip_address(socket.inet_aton(host))
+        except (OSError, ValueError):
+            return False
     return ip.is_link_local or ip.is_unspecified or ip.is_multicast
 
 
@@ -122,12 +173,17 @@ def validate_config(config):
     for name in list(routers) + list(services) + list(middlewares):
         if not str(name).startswith('gh-'):
             errors.append('name ' + str(name) + ' does not start with gh-')
+        elif not is_valid_route_id(str(name)[3:]):
+            errors.append('name ' + str(name) + ' has invalid id suffix')
     for name, router in routers.items():
         if not isinstance(router, dict):
             errors.append('router ' + str(name) + ' is not a mapping')
             continue
-        if not router.get('rule'):
+        rule = router.get('rule')
+        if not rule:
             errors.append('router ' + str(name) + ' has no rule')
+        elif not isinstance(rule, str) or not rule.startswith('Host(`') or not rule.endswith('`)') or not is_valid_hostname(rule[6:-2]):
+            errors.append('router ' + str(name) + ' has invalid rule')
         svc = router.get('service')
         if not svc:
             errors.append('router ' + str(name) + ' has no service')
@@ -136,6 +192,17 @@ def validate_config(config):
         for mid in router.get('middlewares') or []:
             if mid not in middlewares:
                 errors.append('router ' + str(name) + ' references missing middleware ' + str(mid))
+    for svc_name, svc in services.items():
+        if not isinstance(svc, dict):
+            errors.append('service ' + str(svc_name) + ' is not a mapping')
+            continue
+        servers = (svc.get('loadBalancer') or {}).get('servers') or []
+        if not servers:
+            errors.append('service ' + str(svc_name) + ' has no servers')
+        for server in servers:
+            url = server.get('url') if isinstance(server, dict) else None
+            if not is_valid_backend_url(url):
+                errors.append('service ' + str(svc_name) + ' has invalid backend url')
     return errors
 
 
