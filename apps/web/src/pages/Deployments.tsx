@@ -5,6 +5,9 @@ import { btnDangerCls, btnGhostCls, cardCls, EmptyState, ErrorBox, ExposureChip,
 // States from which the API allows rollback and disable (ALLOWED_TRANSITIONS in apps/api/app/deploy.py).
 const REVERSIBLE = ['ACTIVE', 'APPLY_FAILED', 'VERIFICATION_FAILED']
 
+// States from which the API allows cancel (ALLOWED_TRANSITIONS in apps/api/app/deploy.py).
+const CANCELLABLE = ['DRAFT', 'VALIDATION_FAILED', 'READY_FOR_APPROVAL', 'APPROVED']
+
 export default function Deployments() {
   const list = useApi(() => api.listDeployments(), [])
   const [error, setError] = useState<ApiError | null>(null)
@@ -26,6 +29,7 @@ export default function Deployments() {
             <tbody>
               {list.data.map((d) => {
                 const reversible = REVERSIBLE.includes(d.state)
+                const cancellable = CANCELLABLE.includes(d.state)
                 return (
                   <tr key={d.id} className='border-b border-slate-800 last:border-0'>
                     <td className='h-14 px-4 text-ink'>{d.service_name ?? d.service_id}</td>
@@ -38,6 +42,7 @@ export default function Deployments() {
                       <div className='flex gap-2'>
                         <button type='button' className={btnGhostCls + ' h-8 px-3'} disabled={busy || !reversible} onClick={() => { if (window.confirm('Roll back this deployment?')) run(() => api.rollbackDeployment(d.id)) }}>Roll back</button>
                         <button type='button' className={btnDangerCls + ' h-8 px-3'} disabled={busy || !reversible} onClick={() => { if (window.confirm('Disable this deployment?')) run(() => api.disableDeployment(d.id)) }}>Disable</button>
+                        <button type='button' className={btnGhostCls + ' h-8 px-3'} disabled={busy || !cancellable} onClick={() => { if (window.confirm('Cancel this deployment?')) run(() => api.cancelDeployment(d.id)) }}>Cancel</button>
                       </div>
                     </td>
                   </tr>

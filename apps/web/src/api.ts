@@ -23,6 +23,7 @@ export interface Node { id: string; name: string; os: 'linux' | 'windows' | 'oth
 export interface Service { id: string; name: string; node_id: string; node_name?: string | null; address?: string | null; port: number; protocol: 'http' | 'https' | 'tcp'; source: 'manual' | 'docker' | 'process' | 'tailscale' | 'kubernetes'; classification: Classification; classification_reason?: string | null; health: Health; exposure: Exposure; notes?: string | null; created_at: string }
 export interface DnsConnection { id: string; provider: string; label: string; credential_hint: string; status: 'unvalidated' | 'valid' | 'invalid'; created_at: string }
 export interface Domain { id: string; zone: string; dns_connection_id: string; provider?: string | null; created_at: string }
+export interface ProviderZone { id: string; name: string }
 export interface Deployment { id: string; service_id: string; service_name?: string | null; hostname?: string | null; ingress: Ingress; access: Access; state: string; errors: string[]; revision?: string | null; created_at: string; updated_at: string }
 export interface DnsChange { action: string; type: string; name: string; content: string }
 export interface Conflict { kind: string; hostname: string; route_ids: string[]; detail: string }
@@ -96,6 +97,8 @@ export const api = {
   listDnsConnections: () => req<DnsConnection[]>('/api/v1/dns-connections'),
   createDnsConnection: (body: { provider: string; label: string; credential: string }) => req<DnsConnection>('/api/v1/dns-connections', { method: 'POST', body: JSON.stringify(body) }),
   deleteDnsConnection: (id: string) => req<{ deleted: boolean }>('/api/v1/dns-connections/' + id, { method: 'DELETE' }),
+  validateDnsConnection: (id: string) => req<DnsConnection>('/api/v1/dns-connections/' + id + '/validate', { method: 'POST' }),
+  listProviderZones: (id: string) => req<ProviderZone[]>('/api/v1/dns-connections/' + id + '/zones'),
   listDomains: () => req<Domain[]>('/api/v1/domains'),
   createDomain: (body: { zone: string; dns_connection_id: string }) => req<Domain>('/api/v1/domains', { method: 'POST', body: JSON.stringify(body) }),
   listDeployments: () => req<Deployment[]>('/api/v1/deployments'),
@@ -103,10 +106,11 @@ export const api = {
   createDeployment: (body: { service_id: string; domain_id: string; subdomain: string; ingress: string; access: string }) => req<Deployment>('/api/v1/deployments', { method: 'POST', body: JSON.stringify(body) }),
   getPreview: (id: string) => req<Preview>('/api/v1/deployments/' + id + '/preview'),
   validateDeployment: (id: string) => req<Deployment>('/api/v1/deployments/' + id + '/validate', { method: 'POST' }),
-  approveDeployment: (id: string, body: { approved_by: string; reviewed?: boolean }) => req<Deployment>('/api/v1/deployments/' + id + '/approve', { method: 'POST', body: JSON.stringify(body) }),
+  approveDeployment: (id: string, body: { approved_by: string; reviewed?: boolean; confirm_hostname?: string }) => req<Deployment>('/api/v1/deployments/' + id + '/approve', { method: 'POST', body: JSON.stringify(body) }),
   applyDeployment: (id: string) => req<Deployment>('/api/v1/deployments/' + id + '/apply', { method: 'POST' }),
   rollbackDeployment: (id: string) => req<Deployment>('/api/v1/deployments/' + id + '/rollback', { method: 'POST' }),
   disableDeployment: (id: string) => req<Deployment>('/api/v1/deployments/' + id + '/disable', { method: 'POST' }),
+  cancelDeployment: (id: string) => req<Deployment>('/api/v1/deployments/' + id + '/cancel', { method: 'POST' }),
   emergencyDisablePublic: () => req<{ disabled: number }>('/api/v1/emergency/disable-public', { method: 'POST' }),
   listAudit: (limit = 100) => req<AuditEvent[]>('/api/v1/audit?limit=' + limit),
 }

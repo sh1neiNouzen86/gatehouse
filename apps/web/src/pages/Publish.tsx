@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom'
 import { ApiError, api, useApi } from '../api'
 import type { Deployment, Preview } from '../api'
 import RoutePath from '../components/RoutePath'
+import PublicAuthForm from '../components/PublicAuthForm'
 import { btnCls, btnGhostCls, Chip, EmptyState, ErrorBox, inputCls, Loading, PageTitle, StateChip } from '../components/ui'
 
 export default function Publish() {
@@ -25,6 +26,7 @@ export default function Publish() {
   const typedOk = !isPublic || (!!deployment?.hostname && confirmHost === deployment.hostname)
   const checksBlock = !!preview && (preview.checks.some((c) => !c.ok) || preview.conflicts.length > 0)
   const approvable = !!deployment && deployment.state === 'READY_FOR_APPROVAL' && typedOk && !checksBlock
+  const cancellable = !!deployment && ['DRAFT', 'VALIDATION_FAILED', 'READY_FOR_APPROVAL', 'APPROVED'].includes(deployment.state)
   const createDraft = async (e: FormEvent) => {
     e.preventDefault()
     setError(null); setBusy(true); setPreview(null); setConfirmHost('')
@@ -42,12 +44,18 @@ export default function Publish() {
   const approve = async () => {
     if (!deployment || !approvable) return
     setError(null); setBusy(true)
-    try { setDeployment(await api.approveDeployment(deployment.id, { approved_by: 'owner', reviewed: service?.classification === 'unknown' ? true : undefined })) } catch (err) { setError(err instanceof ApiError ? err : new ApiError('error', String(err), 0)) } finally { setBusy(false) }
+    try { setDeployment(await api.approveDeployment(deployment.id, { approved_by: 'owner', reviewed: service?.classification === 'unknown' ? true : undefined, confirm_hostname: isPublic ? confirmHost : undefined })) } catch (err) { setError(err instanceof ApiError ? err : new ApiError('error', String(err), 0)) } finally { setBusy(false) }
   }
   const apply = async () => {
     if (!deployment) return
     setError(null); setBusy(true)
     try { setDeployment(await api.applyDeployment(deployment.id)) } catch (err) { setError(err instanceof ApiError ? err : new ApiError('error', String(err), 0)) } finally { setBusy(false) }
+  }
+  const cancel = async () => {
+    if (!deployment || !cancellable) return
+    if (!window.confirm('Cancel this deployment?')) return
+    setError(null); setBusy(true)
+    try { setDeployment(await api.cancelDeployment(deployment.id)) } catch (err) { setError(err instanceof ApiError ? err : new ApiError('error', String(err), 0)) } finally { setBusy(false) }
   }
   return (
     <div>
@@ -68,6 +76,7 @@ export default function Publish() {
         <select className={inputCls} value={access} onChange={(e) => setAccess(e.target.value)}><option value='private'>private</option><option value='public'>public</option><option value='public_auth'>public_auth</option></select>
         <div><button type='submit' className={btnCls} disabled={busy}>{busy ? 'Working' : 'Create draft'}</button></div>
       </form>
+      {access === 'public_auth' ? <div className='mt-4 max-w-2xl'><PublicAuthForm /></div> : null}
       {deployment ? (
         <div className='mt-6 rounded-lg border border-slate-800 bg-card p-4'>
           <div className='mb-3 flex flex-wrap items-center gap-2 text-sm'><span>Deployment</span><StateChip state={deployment.state} />{deployment.hostname ? <span className='font-mono text-xs'>{deployment.hostname}</span> : null}</div>
@@ -85,6 +94,7 @@ export default function Publish() {
             <button type='button' onClick={validate} className={btnCls} disabled={busy}>Validate</button>
             <button type='button' onClick={approve} className={btnCls} disabled={busy || !approvable}>Approve</button>
             <button type='button' onClick={apply} className={btnCls} disabled={busy || deployment.state !== 'APPROVED'}>Apply</button>
+            <button type='button' onClick={cancel} className={btnGhostCls} disabled={busy || !cancellable}>Cancel draft</button>
             <button type='button' onClick={async () => { if (deployment) setPreview(await api.getPreview(deployment.id)) }} className={btnGhostCls} disabled={busy}>Refresh preview</button>
           </div>
         </div>
