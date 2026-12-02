@@ -28,7 +28,12 @@ export interface Deployment { id: string; service_id: string; service_name?: str
 export interface DnsChange { action: string; type: string; name: string; content: string }
 export interface Conflict { kind: string; hostname: string; route_ids: string[]; detail: string }
 export interface Check { name: string; ok: boolean; detail: string }
-export interface Preview { service?: string | null; backend?: string | null; hostname: string; dns_provider?: string | null; dns_changes: DnsChange[]; ingress: Ingress; tls?: string | null; access: Access; status?: string | null; traefik_yaml: string; conflicts: Conflict[]; checks: Check[] }
+export interface DeploymentOptions { host_header: string; skip_tls_verify: boolean; tunnel_id: string }
+export interface ReadinessAction { id: 'set_host_header' | 'skip_tls_verify' | 'store_cert_token' | 'apply_zone_settings'; label: string; confirm: 'zone' | null; value: string }
+export interface ReadinessItem { key: string; title: string; status: 'ok' | 'todo' | 'blocked' | 'info'; who: 'gatehouse' | 'you'; detail: string; action: ReadinessAction | null }
+export interface ReadinessReport { supported: boolean; reason: string; runtime: string; route: string; dns: string; domain_id: string | null; zone: string | null; items: ReadinessItem[] }
+export interface Tunnel { id: string; name: string; status: string; remote: boolean }
+export interface Preview { service?: unknown; backend?: string | null; hostname: string; dns_provider?: string | null; dns_changes: DnsChange[]; ingress: Ingress; tls?: boolean | null; access: Access; status?: string | null; traefik_yaml: string; conflicts: Conflict[]; checks: Check[] }
 export interface AuditEvent { id: string; at: string; actor: string; action: string; target_type: string; target_id?: string | null; detail?: Record<string, unknown> | string | null }
 export interface Version { name: string; version: string }
 
@@ -111,6 +116,12 @@ export const api = {
   rollbackDeployment: (id: string) => req<Deployment>('/api/v1/deployments/' + id + '/rollback', { method: 'POST' }),
   disableDeployment: (id: string) => req<Deployment>('/api/v1/deployments/' + id + '/disable', { method: 'POST' }),
   cancelDeployment: (id: string) => req<Deployment>('/api/v1/deployments/' + id + '/cancel', { method: 'POST' }),
+  getReadiness: (id: string) => req<ReadinessReport>('/api/v1/deployments/' + id + '/readiness'),
+  getOptions: (id: string) => req<DeploymentOptions>('/api/v1/deployments/' + id + '/options'),
+  putOptions: (id: string, body: DeploymentOptions) => req<DeploymentOptions>('/api/v1/deployments/' + id + '/options', { method: 'PUT', body: JSON.stringify(body) }),
+  listTunnels: (domainId: string) => req<Tunnel[]>('/api/v1/domains/' + domainId + '/tunnels'),
+  applyZoneSettings: (domainId: string, confirmZone: string) => req<unknown>('/api/v1/domains/' + domainId + '/zone-settings', { method: 'POST', body: JSON.stringify({ confirm_zone: confirmZone }) }),
+  storeCertificateToken: (domainId: string, confirmZone: string) => req<{ where: string; restart_needed: boolean }>('/api/v1/domains/' + domainId + '/certificate-token', { method: 'POST', body: JSON.stringify({ confirm_zone: confirmZone }) }),
   emergencyDisablePublic: () => req<{ disabled: number }>('/api/v1/emergency/disable-public', { method: 'POST' }),
   listAudit: (limit = 100) => req<AuditEvent[]>('/api/v1/audit?limit=' + limit),
 }

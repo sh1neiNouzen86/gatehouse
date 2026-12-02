@@ -5,6 +5,7 @@ import { ApiError, api, useApi } from '../api'
 import type { Deployment, Preview } from '../api'
 import RoutePath from '../components/RoutePath'
 import PublicAuthForm from '../components/PublicAuthForm'
+import Readiness from '../components/Readiness'
 import { btnCls, btnGhostCls, Chip, EmptyState, ErrorBox, inputCls, Loading, PageTitle, StateChip } from '../components/ui'
 
 export default function Publish() {
@@ -21,15 +22,18 @@ export default function Publish() {
   const [error, setError] = useState<ApiError | null>(null)
   const [busy, setBusy] = useState(false)
   const [confirmHost, setConfirmHost] = useState('')
+  const [reviewed, setReviewed] = useState(false)
   const service = services.data?.find((s) => s.id === serviceId)
+  const target = deployment ? services.data?.find((s) => s.id === deployment.service_id) : undefined
+  const needsReview = !!target && target.classification !== 'safe'
   const isPublic = deployment ? deployment.access !== 'private' : false
   const typedOk = !isPublic || (!!deployment?.hostname && confirmHost === deployment.hostname)
   const checksBlock = !!preview && (preview.checks.some((c) => !c.ok) || preview.conflicts.length > 0)
-  const approvable = !!deployment && deployment.state === 'READY_FOR_APPROVAL' && typedOk && !checksBlock
+  const approvable = !!deployment && deployment.state === 'READY_FOR_APPROVAL' && typedOk && (!needsReview || reviewed) && !checksBlock
   const cancellable = !!deployment && ['DRAFT', 'VALIDATION_FAILED', 'READY_FOR_APPROVAL', 'APPROVED'].includes(deployment.state)
   const createDraft = async (e: FormEvent) => {
     e.preventDefault()
-    setError(null); setBusy(true); setPreview(null); setConfirmHost('')
+    setError(null); setBusy(true); setPreview(null); setConfirmHost(''); setReviewed(false)
     try { setDeployment(await api.createDeployment({ service_id: serviceId, domain_id: domainId, subdomain, ingress, access })) } catch (err) { setError(err instanceof ApiError ? err : new ApiError('error', String(err), 0)) } finally { setBusy(false) }
   }
   const validate = async () => {
@@ -44,7 +48,7 @@ export default function Publish() {
   const approve = async () => {
     if (!deployment || !approvable) return
     setError(null); setBusy(true)
-    try { setDeployment(await api.approveDeployment(deployment.id, { approved_by: 'owner', reviewed: service?.classification === 'unknown' ? true : undefined, confirm_hostname: isPublic ? confirmHost : undefined })) } catch (err) { setError(err instanceof ApiError ? err : new ApiError('error', String(err), 0)) } finally { setBusy(false) }
+    try { setDeployment(await api.approveDeployment(deployment.id, { approved_by: 'owner', reviewed: needsReview ? reviewed : undefined, confirm_hostname: isPublic ? confirmHost : undefined })) } catch (err) { setError(err instanceof ApiError ? err : new ApiError('error', String(err), 0)) } finally { setBusy(false) }
   }
   const apply = async () => {
     if (!deployment) return
@@ -57,10 +61,15 @@ export default function Publish() {
     setError(null); setBusy(true)
     try { setDeployment(await api.cancelDeployment(deployment.id)) } catch (err) { setError(err instanceof ApiError ? err : new ApiError('error', String(err), 0)) } finally { setBusy(false) }
   }
+  const optionsChanged = async () => {
+    if (!deployment) return
+    setPreview(null)
+    try { setDeployment(await api.getDeployment(deployment.id)) } catch (err) { setError(err instanceof ApiError ? err : new ApiError('error', String(err), 0)) }
+  }
   return (
     <div>
       <PageTitle title='Publish' />
-      {service?.classification === 'sensitive' ? <div className='mb-3 rounded-lg border border-bad/30 bg-bad/10 px-4 py-3 text-sm text-ink'>Sensitive service: creating a deployment for it will be rejected (422).</div> : null}
+      {service?.classification === 'sensitive' ? <div className='mb-3 rounded-lg border border-bad/30 bg-bad/10 px-4 py-3 text-sm text-ink'>Sensitive service: it can only be published privately. Public access is refused.</div> : null}
       {error ? <div className='mb-3'><ErrorBox error={error} /></div> : null}
       <form onSubmit={createDraft} className='grid max-w-2xl gap-2'>
         <select className={inputCls} value={serviceId} onChange={(e) => setServiceId(e.target.value)} required>
@@ -89,6 +98,9 @@ export default function Publish() {
               </label>
             </div>
           ) : null}
+          {needsReview ? (
+            <label className='mb-3 flex items-center gap-2 text-[13px] text-ink-2'><input type='checkbox' checked={reviewed} onChange={(e) => setReviewed(e.target.checked)} />I have checked what {target?.name} is ({target?.classification}) and want to publish it</label>
+          ) : null}
           {checksBlock ? <div className='mb-3 rounded-lg border border-bad/30 bg-bad/10 px-4 py-3 text-sm text-ink'>A check failed or there is a conflict. Fix it and validate again before approving.</div> : null}
           <div className='flex flex-wrap gap-2'>
             <button type='button' onClick={validate} className={btnCls} disabled={busy}>Validate</button>
@@ -99,24 +111,25 @@ export default function Publish() {
           </div>
         </div>
       ) : null}
+      {deployment ? <Readiness deployment={deployment} protocol={target?.protocol} onChanged={() => { void optionsChanged() }} /> : null}
       {preview ? (
         <div className='mt-6 rounded-lg border border-dashed border-slate-700 bg-card p-6'>
-          <div className='mb-4 text-[13px] text-ink-2'>Preview — nothing is applied yet. Applying writes the Traefik file only; the DNS changes below are shown for review and are not performed by Gatehouse.</div><div className='mb-6'><RoutePath preview={preview} /></div>
+          <div className='mb-4 text-[13px] text-ink-2'>Preview: nothing is applied yet. Applying publishes the route below; DNS changes are written only when real DNS is switched on.</div><div className='mb-6'><RoutePath preview={preview} /></div>
           <dl className='grid max-w-2xl grid-cols-2 gap-x-4 gap-y-2 text-sm'>
             <dt className='text-slate-500'>Hostname</dt><dd className='font-mono text-xs'>{preview.hostname}</dd>
             <dt className='text-slate-500'>Backend</dt><dd className='font-mono text-xs'>{preview.backend ?? '-'}</dd>
             <dt className='text-slate-500'>Ingress</dt><dd>{preview.ingress}</dd>
             <dt className='text-slate-500'>Access</dt><dd>{preview.access}</dd>
             <dt className='text-slate-500'>DNS provider</dt><dd>{preview.dns_provider ?? '-'}</dd>
-            <dt className='text-slate-500'>TLS</dt><dd>{preview.tls ?? '-'}</dd>
+            <dt className='text-slate-500'>TLS</dt><dd>{preview.tls ? 'yes' : 'no'}</dd>
           </dl>
           <h3 className='mb-1 mt-4 text-sm font-medium text-slate-100'>DNS changes</h3>
           {preview.dns_changes?.length ? <ul className='list-disc pl-5 text-sm'>{preview.dns_changes.map((c, i) => <li key={i}>{c.action} {c.type} {c.name} -&gt; {c.content}</li>)}</ul> : <p className='text-sm text-slate-400'>No DNS changes</p>}
           <h3 className='mb-1 mt-4 text-sm font-medium text-slate-100'>Checks</h3>
           {preview.checks?.length ? <ul className='text-sm'>{preview.checks.map((c, i) => <li key={i}><Chip tone={c.ok ? 'green' : 'red'}>{c.ok ? 'pass' : 'fail'}</Chip> <span className='ml-1'>{c.name}{c.detail ? ' — ' + c.detail : ''}</span></li>)}</ul> : <p className='text-sm text-slate-400'>No checks</p>}
           {preview.conflicts?.length ? <div className='mt-4'><h3 className='mb-1 text-sm font-medium text-[#ff8589]'>Conflicts</h3><ul className='list-disc pl-5 text-sm text-ink-2'>{preview.conflicts.map((c, i) => <li key={i}>{c.kind} {c.hostname}: {c.detail}</li>)}</ul></div> : null}
-          <h3 className='mb-1 mt-4 text-sm font-medium text-slate-100'>Traefik YAML</h3>
-          <pre className='overflow-auto rounded-lg bg-slate-950 p-3 text-xs text-slate-300'>{preview.traefik_yaml}</pre>
+          <h3 className='mb-1 mt-4 text-sm font-medium text-slate-100'>Proxy configuration</h3>
+          {preview.traefik_yaml ? <pre className='overflow-auto rounded-lg bg-slate-950 p-3 text-xs text-slate-300'>{preview.traefik_yaml}</pre> : <p className='text-sm text-slate-400'>No proxy route to show.</p>}
         </div>
       ) : null}
       {services.loading || domains.loading ? <div className='mt-4'><Loading /></div> : null}
