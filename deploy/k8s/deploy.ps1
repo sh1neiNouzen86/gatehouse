@@ -12,9 +12,11 @@ param(
     [switch]$Pull,       # git pull --ff-only in the source checkout first
     [switch]$SkipBuild,
     [switch]$DryRun,
-    [string]$SourceDir = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+    [string]$SourceDir = ''
 )
 $ErrorActionPreference = 'Stop'
+# $PSScriptRoot is empty inside a param() default on Windows PowerShell 5.1 with [CmdletBinding()], so resolve it here.
+if (-not $SourceDir) { $SourceDir = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path }
 function Invoke-Native {
     param([Parameter(Mandatory = $true)][string]$FilePath, [string[]]$Arguments = @())
     $previous = $ErrorActionPreference
@@ -49,13 +51,20 @@ if (-not $SkipBuild) {
     $rc = Invoke-Native 'docker' @('build', '-f', $dockerfile, '-t', $Image, $SourceDir)
     if ($rc -ne 0) { throw ('docker build failed (exit ' + $rc + ')') }
 }
+# Existence probes: kubectl writes NotFound to stderr, which 'Stop' turns into a terminating error on Windows PowerShell 5.1.
+$ErrorActionPreference = 'Continue'
 $null = & kubectl --context $Context get namespace gatehouse 2>$null
-if ($LASTEXITCODE -ne 0) {
+$nsMissing = ($LASTEXITCODE -ne 0)
+$ErrorActionPreference = 'Stop'
+if ($nsMissing) {
     $rc = Invoke-Native 'kubectl' @('--context', $Context, 'create', 'namespace', 'gatehouse')
     if ($rc -ne 0) { throw 'could not create namespace gatehouse' }
 }
+$ErrorActionPreference = 'Continue'
 $null = & kubectl --context $Context -n gatehouse get secret gatehouse-env 2>$null
-if ($LASTEXITCODE -ne 0) {
+$secretMissing = ($LASTEXITCODE -ne 0)
+$ErrorActionPreference = 'Stop'
+if ($secretMissing) {
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
     function New-Token { $b = New-Object byte[] 24; $rng.GetBytes($b); return (($b | ForEach-Object { $_.ToString('x2') }) -join '') }
     $envFile = Join-Path ([System.IO.Path]::GetTempPath()) ('gatehouse-' + [guid]::NewGuid().ToString('N') + '.env')
@@ -66,8 +75,11 @@ if ($LASTEXITCODE -ne 0) {
     } finally { Remove-Item -LiteralPath $envFile -Force -ErrorAction SilentlyContinue }
     Write-Host 'Secret gatehouse-env created.'
 } else { Write-Host 'Secret gatehouse-env already exists and is left untouched.' }
+$ErrorActionPreference = 'Continue'   # kubectl warnings on stderr must not abort under 'Stop' (Windows PowerShell 5.1)
 $manifestText | & kubectl --context $Context apply -f - 2>&1 | ForEach-Object { Write-Host ('' + $_) }
-if ($LASTEXITCODE -ne 0) { throw 'kubectl apply failed' }
+$applyRc = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($applyRc -ne 0) { throw 'kubectl apply failed' }
 $rc = Invoke-Native 'kubectl' @('--context', $Context, '-n', 'gatehouse', 'rollout', 'restart', 'deployment/gatehouse')
 $rc = Invoke-Native 'kubectl' @('--context', $Context, '-n', 'gatehouse', 'rollout', 'status', 'deployment/gatehouse', '--timeout=240s')
 if ($rc -ne 0) { throw 'the pod did not become ready: kubectl -n gatehouse describe pod -l app=gatehouse' }
