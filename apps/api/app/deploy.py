@@ -170,6 +170,9 @@ def validate_deployment(db, deployment):
     check('case supported', plan.supported, plan.reason or plan.protocol + ' ' + plan.exposure + ' over ' + deployment.ingress)
     if not plan.supported:
         return checks, None
+    if get_settings().gatehouse_live_dns and plan.exposure == 'private' and plan.dns in ('proxy', 'node'):
+        check('private DNS supported', False, 'private DNS is unsupported by these public adapters (proxy/node): live DNS only publishes public records')
+        return checks, None
     conflicts = _conflicts_as_dicts(traefik.detect_conflicts(_other_specs(db, deployment.id) + [build_route_spec(deployment, service)]))
     check('no conflicts', not conflicts, '; '.join(c['kind'] + ': ' + c['detail'] for c in conflicts) if conflicts else 'no conflicts')
     config, errors, manifests = None, [], None
