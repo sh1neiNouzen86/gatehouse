@@ -36,6 +36,14 @@ export interface Tunnel { id: string; name: string; status: string; remote: bool
 export interface Preview { service?: unknown; backend?: string | null; hostname: string; dns_provider?: string | null; dns_changes: DnsChange[]; ingress: Ingress; tls?: boolean | null; access: Access; status?: string | null; traefik_yaml: string; conflicts: Conflict[]; checks: Check[] }
 export interface AuditEvent { id: string; at: string; actor: string; action: string; target_type: string; target_id?: string | null; detail?: Record<string, unknown> | string | null }
 export interface Version { name: string; version: string }
+export type ProviderKind = 'github' | 'oidc'
+export interface AuthProvider { id: string; kind: ProviderKind; label: string }
+export interface AuthState { account: boolean; providers: AuthProvider[]; redirect_uri: string }
+export interface ProviderDetail extends AuthProvider { issuer: string; client_id: string }
+export interface Identity { id: string; provider_id: string; display: string }
+export interface Me { via: 'api_token' | 'password' | 'oauth'; username: string | null; providers: ProviderDetail[]; identities: Identity[]; redirect_uri: string }
+export interface Session { token: string; expires_at: string }
+export interface OAuthResult { token?: string; linked?: string }
 
 const TOKEN_KEY = 'gatehouse.token'
 export const UNAUTHORIZED_EVENT = 'gatehouse:unauthorized'
@@ -124,6 +132,16 @@ export const api = {
   storeCertificateToken: (domainId: string, confirmZone: string) => req<{ where: string; restart_needed: boolean }>('/api/v1/domains/' + domainId + '/certificate-token', { method: 'POST', body: JSON.stringify({ confirm_zone: confirmZone }) }),
   emergencyDisablePublic: () => req<{ disabled: number }>('/api/v1/emergency/disable-public', { method: 'POST' }),
   listAudit: (limit = 100) => req<AuditEvent[]>('/api/v1/audit?limit=' + limit),
+  authState: () => req<AuthState>('/api/v1/auth/state'),
+  login: (body: { username: string; password: string }) => req<Session>('/api/v1/auth/login', { method: 'POST', body: JSON.stringify(body) }),
+  logout: () => req<{ signed_out: boolean }>('/api/v1/auth/logout', { method: 'POST' }),
+  me: () => req<Me>('/api/v1/auth/me'),
+  saveAccount: (body: { username: string; password: string; current_password: string }) => req<{ username: string }>('/api/v1/auth/account', { method: 'POST', body: JSON.stringify(body) }),
+  addProvider: (body: { kind: ProviderKind; label: string; issuer: string; client_id: string; client_secret: string }) => req<ProviderDetail>('/api/v1/auth/providers', { method: 'POST', body: JSON.stringify(body) }),
+  deleteProvider: (id: string) => req<{ deleted: boolean }>('/api/v1/auth/providers/' + id, { method: 'DELETE' }),
+  deleteIdentity: (id: string) => req<{ deleted: boolean }>('/api/v1/auth/identities/' + id, { method: 'DELETE' }),
+  oauthStart: (providerId: string, body: { browser_key: string; purpose: 'login' | 'link' }) => req<{ url: string }>('/api/v1/auth/oauth/' + providerId + '/start', { method: 'POST', body: JSON.stringify(body) }),
+  oauthFinish: (body: { ticket: string; browser_key: string }) => req<OAuthResult>('/api/v1/auth/oauth/finish', { method: 'POST', body: JSON.stringify(body) }),
 }
 
 export function useApi<T>(fn: () => Promise<T>, deps: unknown[] = []) {

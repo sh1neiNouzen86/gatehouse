@@ -15,6 +15,8 @@ import Audit from './pages/Audit'
 import Settings from './pages/Settings'
 import SignIn from './components/SignIn'
 import { UNAUTHORIZED_EVENT } from './api'
+import { oauthReturn } from './oauth'
+import type { OAuthReturn } from './oauth'
 
 type Item = { to: string; label: string; icon: LucideIcon; end?: boolean }
 const groups: { label: string; items: Item[] }[] = [
@@ -52,17 +54,29 @@ function Mark() {
   )
 }
 
-// Shows the sign-in screen whenever the API answers 401, then remounts the pages with the new token.
+// Finishes a sign-in an OAuth provider sent back, then shows the sign-in screen whenever the API answers 401.
 function AuthGate({ children }: { children: ReactNode }) {
   const [locked, setLocked] = useState(false)
   const [epoch, setEpoch] = useState(0)
+  const [back, setBack] = useState<OAuthReturn | null>(null)
+  useEffect(() => {
+    let live = true
+    oauthReturn().then((r) => { if (live) setBack(r) })
+    return () => { live = false }
+  }, [])
   useEffect(() => {
     const on = () => setLocked(true)
     window.addEventListener(UNAUTHORIZED_EVENT, on)
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, on)
   }, [])
-  if (locked) return <SignIn onSignedIn={() => { setLocked(false); setEpoch((e) => e + 1) }} />
-  return <div key={epoch}>{children}</div>
+  if (!back) return null
+  if (locked) return <SignIn notice={back.error} onSignedIn={() => { setBack({}); setLocked(false); setEpoch((e) => e + 1) }} />
+  return (
+    <div key={epoch}>
+      {back.error ? <p role='alert' className='border-b border-slate-800 bg-card px-4 py-2 text-sm text-[#ff8589]'>{back.error}</p> : null}
+      {children}
+    </div>
+  )
 }
 
 export default function App() {
