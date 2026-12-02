@@ -1,6 +1,13 @@
 # Mockup prompts
 
-No image-generation tool was available when this project was built, so no images exist yet. Generate one image per prompt (not a collage) and save them next to this file as `overview.png`, `service-catalog.png`, `publish-service.png`, `dns-providers.png`, `nodes-health.png`. Mockups are visual references only: they are not evidence that any feature works.
+The five screens were built in Penpot (file "Gatehouse mockups", in the owner's Penpot on the production host) and exported next to this file as `overview.png`, `service-catalog.png`, `publish-service.png`, `dns-providers.png` and `nodes-health.png`, each 1600 by 900. They use the running UI's own tokens: the graphite ramp, one amber lamp that marks public exposure and nothing else, Geist and Geist Mono, and lucide icons. All names, addresses and numbers in them are fictional sample data. Mockups are visual references only: they are not evidence that any feature works.
+
+What the mockups show that the running UI does not have yet (they are intent, not the build):
+
+- Service catalog: the All, Discovered and Published tabs, the machine and source filters, the per-row Publish, Manage and Review actions, and the discovery status panel. The running Services page has node, health and exposure filters and a register form.
+- Publish: the step indicator, the access-policy cards and the TLS toggle. The running page is a plain form with Validate, Approve and Apply buttons; the typed-hostname gate for public choices is real and works as drawn.
+- DNS: the provider cards, zone sync and the Validate credential step. The running page lists connections and domains and has add forms only. Validation exists in the API (`POST /api/v1/dns-connections/{id}/validate`, which refuses with `live_dns_disabled` while real DNS is off) but no button calls it.
+- Nodes: the reachability column (a measured ping or probe) and the topology diagram. The running page lists nodes with their status as reported and probes nothing itself.
 
 Direction for all five: dark-first professional infrastructure control plane, neutral dark slate surfaces, restrained accents, compact tables, strong hierarchy, desktop-first, 16:9, operational software and not a landing page.
 
