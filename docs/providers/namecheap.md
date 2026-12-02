@@ -8,7 +8,7 @@ Adapter: `gatehouse_dns/namecheap.py`. API: `https://api.namecheap.com/xml.respo
 
 Namecheap's API takes its parameters, including `ApiKey`, in the query string. This is the one adapter where a secret sits in the URL, so it does not use the shared request helper whose errors print the URL. Its own errors contain only: `request failed: <exception class>`, `Namecheap request failed with status <n>`, `invalid XML response from Namecheap`, or `Namecheap <command> failed: <text of Namecheap's own error elements>`. The key is not in any of them.
 
-`httpx` writes every request URL, query included, to its INFO log. With the root logger at INFO (the Windows service installer does exactly that) the key appeared verbatim in the log; this was reproduced with a mock transport on 2026-12-02. The API now pins `httpx` and `httpcore` to WARNING (`install_logging_filter` in `app/security.py`) and the same experiment prints nothing. This fix is in the working tree and is not yet running on the production host. Any other use of the adapter outside the API must do the same.
+`httpx` writes every request URL, query included, to its INFO log. With the root logger at INFO (the Windows service installer does exactly that) the key appeared verbatim in the log; this was reproduced with a mock transport on 2026-12-02. The API now pins `httpx` and `httpcore` to WARNING (`install_logging_filter` in `app/security.py`) and the same experiment prints nothing. The fix has been running in production since 2026-12-02; the leak experiment itself was run locally with a mock transport, never against a real Namecheap account. Any other use of the adapter outside the API must do the same.
 
 ## Calls
 

@@ -42,6 +42,7 @@ Observed on the real cluster, not on mocks:
 - Kubernetes discovery registers every Service as private (18 at the time) and probes them. 15 were healthy and 3 were not.
 - Apply writes `gh-<id>.yml` (mode 0600, `managed-by=gatehouse` header, `ipAllowList 100.64.0.0/10` for private routes) into `/data/traefik/dynamic` on the 9p mount. Nothing reads those files: no Traefik is deployed from them, so a route is generated and not live.
 - Disabling one route removed only that file; the other route's file stayed byte-identical.
+- After rebuilding from `69586e1` (the image the pod runs now): rolling back a first-revision route returned `ROLLED_BACK` and removed only its file while another route's file stayed byte-identical; rollback and disable from a state that does not allow them returned 409 and changed nothing; `/docs` and `/openapi.json` return 404; the proxy address and the rotated token survived the redeploy.
 - Stopping a monitored pod turned its service unhealthy within one probe cycle, and restarting it recovered.
 - The cluster account Gatehouse runs as can only `get` and `list` Services (`kubectl auth can-i` was `no` for secrets, configmaps, and any create, update, patch or delete in `edge`).
 

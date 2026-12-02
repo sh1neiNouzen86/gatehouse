@@ -89,7 +89,8 @@ Conflict detection only knows other Gatehouse deployments in those two states. I
 | The generator refuses an invalid hostname (trailing newline, backtick injection), route id, access value, or backend URL (`tcp://`, credentials, path, no port) | Run directly, each case raised `ValueError` | integration (local) |
 | A link-local, shorthand-IP (`2852039166`, `0xa9fea9fe`) or sensitive-port backend is blocked | The generator **builds** these; `detect_conflicts` flags them `unsafe_backend`, which fails the "no conflicts" check before approval and again inside apply | integration (local) |
 | Apply writes only that deployment's file, disable removes only that file | Two routes on the production host, the other file byte-identical (sha256) | live |
-| Rollback of a first revision removes the file; rollback of a second restores revision 1 byte for byte | Local dev instance | integration (local) |
+| Rollback of a first revision removes only that route's file | Live on the production pod with another route active: its file stayed byte-identical | live |
+| Rollback of a second revision restores revision 1 byte for byte | Local dev instance only; no production deployment has two revisions | integration (local) |
 | Traefik loads these files and serves the route | Not run: no Traefik consumes the data volume on the production host | NOT VERIFIED |
 | `private` blocks a non-tailnet client, allows a tailnet client | Not run | NOT VERIFIED |
 | A certificate is issued for a generated route | Not run; see the open decision above | NOT VERIFIED |

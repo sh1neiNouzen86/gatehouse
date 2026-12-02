@@ -129,10 +129,10 @@ State-guard failures surface as 409 with a `cannot ... from <state>` detail; the
 
 | Claim | Evidence | Level |
 | --- | --- | --- |
-| Create, validate, approve, apply write one `gh-<id>.yml` and reach ACTIVE | Two private deployments driven through the UI on the production host (2026-12-02); files seen on the data volume | live, old image |
-| Disable removes only that deployment's file | Deployment B disabled, deployment A's file byte-identical (sha256) before and after | live, old image |
-| Roll back a first-revision ACTIVE route removes the file and ends ROLLED_BACK | Local dev instance; the live run returned 409 before this was fixed | integration (local), live pending redeploy |
+| Create, validate, approve, apply write one `gh-<id>.yml` and reach ACTIVE | Two private deployments driven through the UI on the production host (2026-12-02), and route B again through the API on the fixed image; files seen on the data volume | live |
+| Disable removes only that deployment's file | Deployment B disabled, deployment A's file byte-identical (sha256) before and after; repeated on the fixed image with the roles reversed | live |
+| Roll back a first-revision ACTIVE route removes the file and ends ROLLED_BACK | Live on the fixed image: route A (first revision, ACTIVE) returned 200 ROLLED_BACK, its file was removed, and route B's file stayed byte-identical. The same call returned 409 on the previous image | live |
 | Roll back a two-revision route restores revision 1 byte for byte | Local dev instance | integration (local) |
-| Invalid transitions return 409 for rollback and disable | Local dev instance | integration (local) |
+| Invalid transitions return 409 for rollback and disable | Live on the fixed image: rollback and disable from ROLLED_BACK and from READY_FOR_APPROVAL returned 409 and the route files were unchanged; also run on a local dev instance | live, integration (local) |
 | Apply never writes DNS | No DNS call exists in `deploy.py` or `deployments.py`; `GATEHOUSE_LIVE_DNS` is 0 | code reading |
 | A written file is served by Traefik | Not verified: no Traefik on the production host consumes the data volume | NOT VERIFIED |

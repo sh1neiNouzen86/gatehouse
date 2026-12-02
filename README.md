@@ -68,7 +68,7 @@ Access-log ingestion starts at the end of the log when the API starts, so traffi
 
 | Target | Files | Status |
 |---|---|---|
-| Kubernetes pod (Rancher Desktop / k3s), used for the production host | `deploy/k8s/` | Running on the production host: UI, API, Kubernetes service discovery, health monitoring and approve/apply/disable verified live on 2026-12-02 (`deploy/k8s/README.md`). The running image predates the fixes in the working tree. |
+| Kubernetes pod (Rancher Desktop / k3s), used for the production host | `deploy/k8s/` | Running on the production host: UI, API, Kubernetes service discovery, health monitoring and approve/apply/disable verified live on 2026-12-02 (`deploy/k8s/README.md`). Rolling back a first-revision route, the 409 guards and the token fixes were re-checked live on the image built from `69586e1`. |
 | Native Linux, no containers (systemd user service) | `deploy/native/` | Installed, started and removed on the dev machine. Traefik and Prometheus parts not run. |
 | Docker Compose (API, web, Traefik) | `deploy/docker-compose.yml` | Never started: Docker is not usable on the development host. Validated statically only. |
 | Optional Prometheus + Grafana | `deploy/monitoring/` | Never started, same reason. JSON and YAML parse. |
