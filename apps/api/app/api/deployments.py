@@ -131,6 +131,9 @@ def rollback_deployment_endpoint(deployment_id: str, db: Session = Depends(get_d
 @router.post('/deployments/{deployment_id}/disable', response_model=DeploymentOut)
 def disable_deployment_endpoint(deployment_id: str, db: Session = Depends(get_db)):
     deployment = _get_deployment(db, deployment_id)
-    result = disable_deployment(db, deployment)
+    try:
+        result = disable_deployment(db, deployment)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     audit.record(db, 'api', 'deployment.disable', 'deployment', deployment.id, {'state': result.state})
     return deployment_out(result)

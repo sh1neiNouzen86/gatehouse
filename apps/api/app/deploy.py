@@ -113,7 +113,11 @@ def validate_deployment(db, deployment):
     spec = build_route_spec(deployment, service)
     conflicts = _conflicts_as_dicts(traefik.detect_conflicts(_other_specs(db, deployment.id) + [spec]))
     checks.append({'name': 'no conflicts', 'ok': len(conflicts) == 0, 'detail': '; '.join(c['kind'] + ': ' + c['detail'] for c in conflicts) if conflicts else 'no conflicts'})
-    config = traefik.build_dynamic_config([spec])
+    try:
+        config = traefik.build_dynamic_config([spec])
+    except ValueError as exc:
+        checks.append({'name': 'config valid', 'ok': False, 'detail': str(exc)})
+        return checks, None
     errors = traefik.validate_config(config)
     checks.append({'name': 'config valid', 'ok': len(errors) == 0, 'detail': '; '.join(errors) if errors else 'valid'})
     return checks, {'spec': spec, 'conflicts': conflicts, 'config': config, 'errors': errors}
@@ -198,16 +202,25 @@ def apply_deployment(db, deployment):
 
 
 def rollback_deployment(db, deployment):
+    if 'ROLLED_BACK' not in ALLOWED_TRANSITIONS.get(deployment.state, []):
+        raise ValueError('cannot move from ' + deployment.state + ' to ROLLED_BACK')
     traefik = _traefik()
     store = traefik.RevisionStore(_revision_dir(deployment))
-    previous = None
+    text = None
     if deployment.revision:
-        previous = store.previous(deployment.revision)
-    if previous is None:
-        raise ValueError('no previous revision to roll back to')
-    text = store.get(previous)
+        text = store.previous(deployment.revision)
+    if text is None:
+        path = _dynamic_path(deployment)
+        if os.path.exists(path):
+            os.remove(path)
+        deployment.state = 'ROLLED_BACK'
+        deployment.errors_json = '[]'
+        deployment.updated_at = _utcnow()
+        db.commit()
+        return deployment
     traefik.write_atomic(_dynamic_path(deployment), text)
-    deployment.revision = previous
+    ids = store.list()
+    deployment.revision = ids[ids.index(deployment.revision) - 1]
     deployment.state = 'ROLLED_BACK'
     deployment.errors_json = '[]'
     deployment.updated_at = _utcnow()
@@ -216,6 +229,8 @@ def rollback_deployment(db, deployment):
 
 
 def disable_deployment(db, deployment):
+    if 'DISABLED' not in ALLOWED_TRANSITIONS.get(deployment.state, []):
+        raise ValueError('cannot move from ' + deployment.state + ' to DISABLED')
     path = _dynamic_path(deployment)
     if os.path.exists(path):
         os.remove(path)
