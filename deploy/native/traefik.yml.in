@@ -8,8 +8,13 @@
 #   apps/api/app/deploy.py, GATEHOUSE_TRAEFIK_DYNAMIC_DIR). The file
 #   provider below watches that directory, so applying a deployment
 #   takes effect without restarting Traefik.
-# - Every route the API builds has tls=True, so all real routes use
-#   the websecure entrypoint with the letsencrypt resolver below.
+# - Every route the API builds has tls=True and uses the websecure
+#   entrypoint. Public routes use the letsencrypt resolver (HTTP-01).
+#   Private routes use letsencrypt-dns (DNS-01), because the certificate
+#   authority cannot reach a private address. It needs CF_DNS_API_TOKEN in
+#   Traefik's environment: a Cloudflare token limited to your zone with
+#   DNS Edit and Zone Read, separate from the one stored in Gatehouse.
+#   For another DNS host, change `provider` and its variables.
 # - There is deliberately no Docker provider: backends are host and
 #   Tailscale addresses from the generated files, not containers.
 # - Traefik writes a JSON access log to @DATA@/traefik/access.log
@@ -61,3 +66,8 @@ certificatesResolvers:
       storage: @DATA@/traefik/acme.json
       httpChallenge:
         entryPoint: web
+  letsencrypt-dns:
+    acme:
+      storage: @DATA@/traefik/acme-dns.json
+      dnsChallenge:
+        provider: cloudflare

@@ -38,6 +38,9 @@ def is_valid_hostname(host):
 
 
 _ROUTE_ID = re.compile(r'^[a-z0-9-]+$')
+# A private hostname points at an address the certificate authority cannot reach, so only a DNS challenge can validate it.
+PUBLIC_CERT_RESOLVER = 'letsencrypt'
+PRIVATE_CERT_RESOLVER = 'letsencrypt-dns'
 _VALID_ACCESS = ('private', 'public', 'public_auth')
 
 
@@ -97,7 +100,7 @@ def build_dynamic_config(routes):
             'service': name,
         }
         if route.tls:
-            router['tls'] = {'certResolver': 'letsencrypt'}
+            router['tls'] = {'certResolver': PRIVATE_CERT_RESOLVER if route.access == 'private' else PUBLIC_CERT_RESOLVER}
         mids = []
         if route.access == 'private':
             middlewares['gh-private-only'] = {'ipAllowList': {'sourceRange': ['100.64.0.0/10']}}

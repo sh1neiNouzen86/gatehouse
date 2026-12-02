@@ -15,7 +15,7 @@ http:
       rule: Host(`app.example.com`)
       entryPoints: [websecure]
       service: gh-<id>
-      tls: {certResolver: letsencrypt}
+      tls: {certResolver: letsencrypt-dns}
       middlewares: [gh-private-only]
   services:
     gh-<id>:
@@ -33,7 +33,7 @@ Every router, service and middleware Gatehouse writes is named `gh-...`. `valida
 |---|---|---|
 | `private` | `gh-private-only`: `ipAllowList` of `100.64.0.0/10` | Only requests whose **source address** is in the Tailscale range are served. This is an address check at Traefik, not a network boundary: if Traefik sits behind another proxy or NAT that rewrites the source address, the check sees that address instead. |
 | `public` | none | Served to anyone who can reach the entry point. |
-| `public_auth` | `gh-auth`: `basicAuth` with `usersFile: /etc/traefik/users` | Needs that file inside the Traefik container. It is **not shipped**; create it with `htpasswd` first (`deploy/traefik/traefik.yml`). |
+| `public_auth` | `gh-auth`: `basicAuth` with `usersFile: /etc/traefik/users` | Needs that file inside the Traefik container. It is **not shipped**; create it with `htpasswd` first (`deploy/traefik/traefik.yml`). The sign-in form in the UI does not write it: that form feeds cluster routes only. Until the file exists Traefik leaves the route disabled. |
 
 Any other `access` value makes the generator raise (`invalid access`); it never falls back to "no middleware".
 
@@ -57,11 +57,14 @@ All are named `gh-<deployment-id>` and labelled `app.kubernetes.io/managed-by=ga
 
 ## Entry points and TLS
 
-Every route is built with `tls=True`: entry point `websecure` and `certResolver: letsencrypt`. The `web` entry point is never used by a generated route. The names `websecure` and `letsencrypt` must exist in the Traefik static config; `deploy/traefik/traefik.yml` defines them, with an ACME **HTTP-01** challenge on `web`.
+Every generated file route is built with `tls=True` on entry point `websecure`; the `web` entry point is never used by a generated route. The names must exist in the Traefik static config, and `deploy/traefik/traefik.yml` defines them:
 
-### Open decision: certificates for private hostnames
+| Access | `certResolver` | Challenge |
+|---|---|---|
+| `public`, `public_auth` | `letsencrypt` | ACME HTTP-01 on `web`: the hostname must reach this Traefik on public port 80 |
+| `private` | `letsencrypt-dns` | ACME DNS-01: Traefik writes a temporary TXT record with its own token (`CF_DNS_API_TOKEN`) |
 
-HTTP-01 makes Let's Encrypt connect to the hostname on public port 80. A private route's hostname points at a Tailscale address (`100.64.0.0/10`), which the public internet cannot reach, so issuance for such a hostname cannot complete with the shipped static config. This is reasoning from how HTTP-01 works, not something that was run: no Traefik has served a Gatehouse file. Options are a DNS-01 challenge (Traefik then needs DNS credentials of its own), or Tailscale-issued certificates. This needs an owner decision (`docs/DECISIONS.md` item 8). Until then acceptance item 8 stays NOT VERIFIED.
+A private hostname points at a Tailscale address (`100.64.0.0/10`) that the certificate authority cannot reach, so only a DNS challenge can validate it (`docs/DECISIONS.md` item 8). The token belongs to Traefik, not to Gatehouse: limit it to the zone, DNS Edit and Zone Read. The shipped config names the `cloudflare` provider; for another DNS host change `provider` and its variables. No certificate has been issued with either resolver: acceptance item 8 stays NOT VERIFIED.
 
 ## Backends
 
@@ -100,8 +103,9 @@ Conflict detection only knows other Gatehouse deployments in those two states. I
 | Apply writes only that deployment's file, disable removes only that file | Two routes on the production host, the other file byte-identical (sha256) | live |
 | Rollback of a first revision removes only that route's file | Live on the production pod with another route active: its file stayed byte-identical | live |
 | Rollback of a second revision restores revision 1 byte for byte | Local dev instance only; no production deployment has two revisions | integration (local) |
-| Traefik loads these files and serves the route | Not run: no Traefik consumes the data volume on the production host | NOT VERIFIED |
-| Cluster objects are built, applied, read back and deleted | Mock Kubernetes API, local | integration (mock). NOT VERIFIED live |
+| Traefik loads the shipped static config and generated files | Traefik 3.8 run locally with networking off: private, public routes enabled, `public_auth` disabled without its users file | PASS (local) |
+| Traefik serves a request through a generated file | Not run: no Traefik consumes the data volume on the production host | NOT VERIFIED |
+| Cluster objects are built, applied, read back and deleted | Run from the Gatehouse pod against the real cluster API, on an entry point that does not exist; nothing left behind | PASS (live), nothing served |
 | The cluster's Traefik serves a published route and enforces the sign-in | Not run | NOT VERIFIED |
 | `private` blocks a non-tailnet client, allows a tailnet client | Not run | NOT VERIFIED |
 | A certificate is issued for a generated route | Not run; see the open decision above | NOT VERIFIED |

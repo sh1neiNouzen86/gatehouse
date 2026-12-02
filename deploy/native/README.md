@@ -19,7 +19,7 @@ Verified on the development machine: dry run, install, health and auth checks (4
 
 ## Traefik without Docker
 
-`traefik.yml.in` is the same static configuration as the Compose stack with paths under `@DATA@`. Install a Traefik binary yourself (nothing here downloads one), render the file as described in its header, and run `traefik --configFile=traefik.yml`. Ports 80/443 need privileges or a capability; the file header explains the unprivileged alternative. Set `GATEHOUSE_TRAEFIK_ACCESS_LOG` in the env file to `<data>/traefik/access.log` to feed per-service traffic into the Monitor page. Never run or tested here: no Traefik binary on the development machine.
+`traefik.yml.in` is the same static configuration as the Compose stack with paths under `@DATA@`. Install a Traefik binary yourself (nothing here downloads one), render the file as described in its header, and run `traefik --configFile=traefik.yml` with `CF_DNS_API_TOKEN` set if you publish private hostnames. Ports 80/443 need privileges or a capability; the file header explains the unprivileged alternative. Set `GATEHOUSE_TRAEFIK_ACCESS_LOG` in the env file to `<data>/traefik/access.log` to feed per-service traffic into the Monitor page. Never run or tested here: no Traefik binary on the development machine.
 
 ## Monitoring without Docker
 

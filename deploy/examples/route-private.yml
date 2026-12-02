@@ -1,6 +1,6 @@
 # Example of a generated Traefik dynamic file for a PRIVATE deployment.
 # Same shape as apps/api/app/deploy.py + gatehouse_proxy.traefik produce:
-# router gh-<deployment-id>, websecure + letsencrypt, backend service,
+# router gh-<deployment-id>, websecure + letsencrypt-dns, backend service,
 # and the gh-private-only middleware (Tailscale CGNAT 100.64.0.0/10).
 # Replace the hostname and backend url with real values.
 # Do not drop this file into the dynamic dir as-is: files there are owned
@@ -14,7 +14,7 @@ http:
         - websecure
       service: gh-example-private
       tls:
-        certResolver: letsencrypt
+        certResolver: letsencrypt-dns
       middlewares:
         - gh-private-only
   services:
