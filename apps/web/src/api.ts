@@ -35,6 +35,7 @@ export interface ReadinessReport { supported: boolean; reason: string; runtime: 
 export interface Tunnel { id: string; name: string; status: string; remote: boolean }
 export interface Preview { service?: unknown; backend?: string | null; hostname: string; dns_provider?: string | null; dns_changes: DnsChange[]; ingress: Ingress; tls?: boolean | null; access: Access; status?: string | null; traefik_yaml: string; conflicts: Conflict[]; checks: Check[] }
 export interface AuditEvent { id: string; at: string; actor: string; action: string; target_type: string; target_id?: string | null; detail?: Record<string, unknown> | string | null }
+export interface AuditQuery { limit?: number; offset?: number; actor?: string; event_type?: string; service_id?: string; deployment_id?: string }
 export interface Version { name: string; version: string }
 export type ProviderKind = 'github' | 'oidc'
 export interface AuthProvider { id: string; kind: ProviderKind; label: string }
@@ -131,7 +132,18 @@ export const api = {
   applyZoneSettings: (domainId: string, confirmZone: string) => req<unknown>('/api/v1/domains/' + domainId + '/zone-settings', { method: 'POST', body: JSON.stringify({ confirm_zone: confirmZone }) }),
   storeCertificateToken: (domainId: string, confirmZone: string) => req<{ where: string; restart_needed: boolean }>('/api/v1/domains/' + domainId + '/certificate-token', { method: 'POST', body: JSON.stringify({ confirm_zone: confirmZone }) }),
   emergencyDisablePublic: () => req<{ disabled: number }>('/api/v1/emergency/disable-public', { method: 'POST' }),
-  listAudit: (limit = 100) => req<AuditEvent[]>('/api/v1/audit?limit=' + limit),
+  listAudit: (q?: AuditQuery | number) => {
+    const query = typeof q === 'number' ? { limit: q } : q
+    const p = new URLSearchParams()
+    if (query?.limit != null) p.set('limit', String(query.limit))
+    if (query?.offset != null) p.set('offset', String(query.offset))
+    if (query?.actor) p.set('actor', query.actor)
+    if (query?.event_type) p.set('event_type', query.event_type)
+    if (query?.service_id) p.set('service_id', query.service_id)
+    if (query?.deployment_id) p.set('deployment_id', query.deployment_id)
+    const s = p.toString()
+    return req<AuditEvent[]>('/api/v1/audit' + (s ? '?' + s : ''))
+  },
   authState: () => req<AuthState>('/api/v1/auth/state'),
   login: (body: { username: string; password: string }) => req<Session>('/api/v1/auth/login', { method: 'POST', body: JSON.stringify(body) }),
   logout: () => req<{ signed_out: boolean }>('/api/v1/auth/logout', { method: 'POST' }),
