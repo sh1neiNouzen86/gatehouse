@@ -1,0 +1,4 @@
+# Windows checkouts convert text files to CRLF by default. Shell scripts and Dockerfiles run under Linux
+# (the Rancher Desktop distro, the image build) and break on a carriage return, so they stay LF everywhere.
+*.sh text eol=lf
+Dockerfile* text eol=lf

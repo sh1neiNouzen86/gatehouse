@@ -56,3 +56,5 @@ Inside the Rancher Desktop WSL distro `docker build` could not resolve names (ba
 build from dockerd's own network namespace, where DNS and egress work. Run it inside the distro
 (`wsl -d rancher-desktop -- sh /mnt/d/services/gatehouse/src/deploy/k8s/build-image.sh`), then `deploy.ps1 -SkipBuild`. It changes no Rancher
 settings or files; its throwaway Docker config and build log live under /tmp and are removed when it ends.
+
+The script must keep LF line endings. A Windows git checkout converts text files to CRLF by default, and a CRLF script fails at once in the distro (`trap: invalid signal specification`, `nsenter: invalid number`). `.gitattributes` keeps `*.sh` and `Dockerfile*` LF; a checkout made before that file existed still has CRLF, and `git checkout -- deploy/k8s/build-image.sh` on the host rewrites it.
