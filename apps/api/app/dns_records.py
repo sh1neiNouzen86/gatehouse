@@ -115,11 +115,12 @@ async def detect_public_address(*, transport=None) -> str:
     return address
 
 
-def desired_record(provider, ingress, hostname, *, public_address='', proxy_address='', tunnel_target='') -> DNSRecord:
+def desired_record(provider, ingress, hostname, *, public_address='', proxy_address='', tunnel_target='', proxied=None) -> DNSRecord:
+    """proxied: None asks for the usual choice; False keeps a record unproxied, which raw TCP needs."""
     if ingress == 'direct':
         if not str(public_address).strip():
             raise DnsRefused('GATEHOUSE_PUBLIC_ADDRESS is not set')
-        proxied = provider == 'cloudflare'
+        proxied = provider == 'cloudflare' if proxied is None else proxied
         return DNSRecord(type='A', name=str(hostname), content=str(public_address).strip(), ttl=1 if proxied else 300, proxied=proxied, comment=OWNER_MARKER)
     if ingress == 'tailscale':
         if not str(proxy_address).strip():

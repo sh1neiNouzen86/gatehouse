@@ -36,11 +36,32 @@ class Settings(BaseSettings):
     gatehouse_probe_allow: str = ''
     # Seconds between Kubernetes service syncs (read-only, in-cluster only). 0 turns it off.
     gatehouse_kubernetes_sync_seconds: float = 0.0
-    # Public publishing (direct ingress). The name of an existing internet-facing Traefik entrypoint in the cluster; empty turns the
-    # Kubernetes publisher off. Gatehouse only adds objects in its own namespace, and only when an approved deployment is applied.
+    # How routes are written: "cluster" (objects in Gatehouse's namespace), "file" (Traefik dynamic files) or "auto"
+    # (cluster when running in Kubernetes). Gatehouse only publishes when an approved deployment is applied.
+    gatehouse_publisher: str = 'auto'
+    # Proxy entry points by kind of route. The public one is internet-facing and must exist already; in a cluster an empty
+    # value means public routes are refused. Empty private/tunnel mean "websecure". Empty TCP refuses public TCP routes.
+    gatehouse_private_entrypoint: str = ''
     gatehouse_public_entrypoint: str = ''
-    # Traefik certificate resolver used for public hostnames.
+    gatehouse_tunnel_entrypoint: str = ''
+    gatehouse_tcp_entrypoint: str = ''
+    # Certificate resolvers. Empty is automatic: file mode uses the shipped "letsencrypt" (public) and "letsencrypt-dns"
+    # (private); a cluster names the public one for both and none if that is empty.
     gatehouse_public_cert_resolver: str = ''
+    gatehouse_private_cert_resolver: str = ''
+    # Sources allowed on private routes (comma separated).
+    gatehouse_private_allow: str = '100.64.0.0/10'
+    # 'own': private and tunnel routes use a TLS option Gatehouse creates, for a proxy whose default one demands a client certificate.
+    gatehouse_private_tls_option: str = ''
+    # File mode: path of the sign-in users file as the proxy sees it. Empty uses the file in the data dir.
+    gatehouse_traefik_users_file: str = ''
+    # Changes to Cloudflare settings and tunnels. Needs this AND gatehouse_live_dns, and each change is confirmed.
+    gatehouse_manage_cloudflare: bool = False
+    # What a tunnel should forward to: this proxy as the tunnel host reaches it, for example https://localhost:443.
+    gatehouse_tunnel_origin: str = ''
+    # Where the certificate token goes in a cluster (namespace/name and key of a Secret that must already exist).
+    gatehouse_cert_token_secret: str = ''
+    gatehouse_cert_token_key: str = 'token'
     # Public IPv4 address direct DNS records point at; empty detects it when a record is written.
     gatehouse_public_address: str = ''
     # Target of tunnel CNAME records (<tunnel id>.cfargotunnel.com). The tunnel itself is never touched.

@@ -92,7 +92,8 @@ def _probe_tcp(ip: str, port: int, timeout: float) -> ProbeTiming:
     return ProbeTiming(allowed=True, up=True, total_ms=elapsed, connect_ms=elapsed)
 
 
-def probe_with_timing(url: str, allow: list[str], timeout: float = 5.0) -> ProbeTiming:
+def probe_with_timing(url: str, allow: list[str], timeout: float = 5.0, host_header: str = '', verify_tls: bool = False) -> ProbeTiming:
+    """host_header: the Host to send instead of the address in the URL. verify_tls: fail on a certificate that does not verify."""
     parsed = urlparse(url)
     if parsed.scheme not in ('http', 'https', 'tcp'):
         return ProbeTiming(allowed=False, up=False, error='refused: scheme is not http(s) or tcp')
@@ -131,14 +132,14 @@ def probe_with_timing(url: str, allow: list[str], timeout: float = 5.0) -> Probe
         if parsed.scheme == 'https':
             tls_start = time.monotonic()
             context = ssl.create_default_context()
-            context.check_hostname = False
-            context.verify_mode = ssl.CERT_NONE
+            if not verify_tls:
+                context.check_hostname = False
+                context.verify_mode = ssl.CERT_NONE
             sock = context.wrap_socket(sock, server_hostname=host)
             tls_ms = (time.monotonic() - tls_start) * 1000.0
         request_start = time.monotonic()
         crlf = chr(13) + chr(10)
-        host_header = parsed.netloc or host
-        lines = ['GET ' + path + ' HTTP/1.1', 'Host: ' + host_header, 'User-Agent: gatehouse-probe', 'Accept: */*', 'Connection: close', '', '']
+        lines = ['GET ' + path + ' HTTP/1.1', 'Host: ' + (host_header or parsed.netloc or host), 'User-Agent: gatehouse-probe', 'Accept: */*', 'Connection: close', '', '']
         sock.sendall(crlf.join(lines).encode('ascii', 'ignore'))
         header_end = (crlf + crlf).encode('ascii')
         buf = b''

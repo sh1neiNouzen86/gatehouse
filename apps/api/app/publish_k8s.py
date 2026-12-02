@@ -1,4 +1,4 @@
-'''Publish approved public routes to the cluster Traefik entrypoint.
+'''Publish approved routes to the cluster Traefik entry points.
 
 Creates objects only in the Gatehouse own namespace, only with the
 managed-by label. Uses the in-cluster Kubernetes API over httpx with
@@ -19,7 +19,8 @@ import httpx
 import yaml
 
 from app.config import get_settings
-from gatehouse_proxy.traefik import is_valid_hostname
+from app.plan import in_cluster, valid_host_header
+from gatehouse_proxy.traefik import OWN_TLS, allowed_ranges, is_valid_hostname
 
 
 class PublishError(Exception):
@@ -30,20 +31,21 @@ SA_DIR = '/var/run/secrets/kubernetes.io/serviceaccount'
 MANAGED_BY = 'gatehouse'
 _ROUTE_ID_RE = re.compile(r'^[a-z0-9-]{1,40}$')
 _NAME63_RE = re.compile(r'^[a-z0-9-]{1,63}$')
-_VALID_ACCESS = ('public', 'public_auth')
+_VALID_ACCESS = ('private', 'public', 'public_auth')
+_TRAEFIK = '/apis/traefik.io/v1alpha1/namespaces/'
+_TRAEFIK_PLURALS = {'Middleware': 'middlewares', 'IngressRoute': 'ingressroutes', 'IngressRouteTCP': 'ingressroutetcps',
+                    'ServersTransport': 'serverstransports', 'TLSOption': 'tlsoptions'}
+# Everything one route can own, the objects that carry traffic first.
+_ROUTE_OBJECTS = (('IngressRoute', ''), ('IngressRouteTCP', ''), ('Middleware', ''), ('Middleware', '-allow'), ('Middleware', '-host'),
+                  ('ServersTransport', '-tls'), ('Endpoints', ''), ('Service', ''))
+# Kinds an older permission set may not mention. Nothing can have been created under such a set.
+_LATER_KINDS = ('IngressRouteTCP', 'ServersTransport')
 _TIMEOUT = 15.0
 
 
 def enabled():
-    try:
-        entrypoint = get_settings().gatehouse_public_entrypoint
-    except Exception:
-        return False
-    if not entrypoint:
-        return False
-    if not os.environ.get('KUBERNETES_SERVICE_HOST', ''):
-        return False
-    return os.path.isfile(os.path.join(SA_DIR, 'token'))
+    """Whether there is a cluster to publish into. Which entry points exist is decided in app/plan.py."""
+    return in_cluster()
 
 
 def current_namespace():
@@ -66,14 +68,14 @@ def _validate_k8s_name(value, what):
         raise PublishError('invalid ' + what)
 
 
-def _parse_backend(backend_url):
+def _parse_backend(backend_url, schemes):
     if not isinstance(backend_url, str) or not backend_url:
         raise PublishError('invalid backend_url')
     try:
         parsed = urlparse(backend_url)
     except ValueError:
         raise PublishError('invalid backend_url')
-    if parsed.scheme not in ('http', 'https'):
+    if parsed.scheme not in schemes:
         raise PublishError('invalid backend_url scheme')
     if parsed.username is not None or parsed.password is not None:
         raise PublishError('invalid backend_url')
@@ -99,37 +101,68 @@ def _parse_backend(backend_url):
     return str(ip), port, parsed.scheme
 
 
-def build_manifests(route_id, hostname, backend_url, access, *, namespace, entrypoint, cert_resolver, auth_secret):
-    _validate_route_id(route_id)
-    if access not in _VALID_ACCESS:
+def build_route_manifests(spec, *, namespace, auth_secret, allow_kind='ipAllowList'):
+    """allow_kind: the name this proxy's Middleware gives a source list (ipAllowList, or ipWhiteList before Traefik 3)."""
+    _validate_route_id(spec.id)
+    if spec.access not in _VALID_ACCESS:
         raise PublishError('invalid access')
-    if not is_valid_hostname(hostname):
+    if not is_valid_hostname(spec.hostname):
         raise PublishError('invalid hostname')
-    host, port, scheme = _parse_backend(backend_url)
+    if spec.protocol not in ('http', 'tcp'):
+        raise PublishError('invalid protocol')
+    if spec.protocol == 'tcp' and spec.access != 'public':
+        raise PublishError('a TCP route has no way to restrict or sign in visitors')
+    if spec.host_header and not valid_host_header(spec.host_header):
+        raise PublishError('invalid Host header')
+    host, port, scheme = _parse_backend(spec.backend_url, ('tcp',) if spec.protocol == 'tcp' else ('http', 'https'))
+    entrypoint = spec.entrypoint or ('websecure' if spec.tls else 'web')
     _validate_k8s_name(entrypoint, 'entrypoint')
     _validate_k8s_name(auth_secret, 'auth_secret')
-    if cert_resolver and not _NAME63_RE.fullmatch(cert_resolver):
+    if spec.cert_resolver and not _NAME63_RE.fullmatch(spec.cert_resolver):
         raise PublishError('invalid cert_resolver')
     if not isinstance(namespace, str) or not namespace:
         raise PublishError('invalid namespace')
-    name = 'gh-' + route_id
+    name = 'gh-' + spec.id
 
-    def _meta():
-        return {'name': name, 'namespace': namespace, 'labels': {'app.kubernetes.io/managed-by': MANAGED_BY, 'gatehouse.io/route': route_id}}
+    def obj(kind, suffix='', **body):
+        api = 'v1' if kind in ('Service', 'Endpoints') else 'traefik.io/v1alpha1'
+        meta = {'name': name + suffix, 'namespace': namespace, 'labels': {'app.kubernetes.io/managed-by': MANAGED_BY, 'gatehouse.io/route': spec.id}}
+        return {'apiVersion': api, 'kind': kind, 'metadata': meta, **body}
 
-    service = {'apiVersion': 'v1', 'kind': 'Service', 'metadata': _meta(), 'spec': {'ports': [{'name': 'backend', 'port': port, 'targetPort': port, 'protocol': 'TCP'}]}}
-    endpoints = {'apiVersion': 'v1', 'kind': 'Endpoints', 'metadata': _meta(), 'subsets': [{'addresses': [{'ip': host}], 'ports': [{'name': 'backend', 'port': port, 'protocol': 'TCP'}]}]}
-    manifests = [service, endpoints]
-    if access == 'public_auth':
-        middleware = {'apiVersion': 'traefik.io/v1alpha1', 'kind': 'Middleware', 'metadata': _meta(), 'spec': {'basicAuth': {'secret': auth_secret, 'removeHeader': True}}}
-        manifests.append(middleware)
-    rule = {'match': 'Host(`' + hostname + '`)', 'kind': 'Rule', 'services': [{'name': name, 'port': port, 'scheme': scheme}]}
-    if access == 'public_auth':
-        rule['middlewares'] = [{'name': name}]
-    tls = {'certResolver': cert_resolver} if cert_resolver else {}
-    ingress = {'apiVersion': 'traefik.io/v1alpha1', 'kind': 'IngressRoute', 'metadata': _meta(), 'spec': {'entryPoints': [entrypoint], 'routes': [rule], 'tls': tls}}
-    manifests.append(ingress)
-    return manifests
+    manifests = [obj('Service', spec={'ports': [{'name': 'backend', 'port': port, 'targetPort': port, 'protocol': 'TCP'}]}),
+                 obj('Endpoints', subsets=[{'addresses': [{'ip': host}], 'ports': [{'name': 'backend', 'port': port, 'protocol': 'TCP'}]}])]
+    if spec.protocol == 'tcp':
+        route = {'match': 'HostSNI(`' + spec.hostname + '`)', 'services': [{'name': name, 'port': port}]}
+        manifests.append(obj('IngressRouteTCP', spec={'entryPoints': [entrypoint], 'routes': [route], 'tls': {'passthrough': True}}))
+        return manifests
+    middlewares = []
+    if spec.access == 'private':
+        try:
+            ranges = allowed_ranges(spec)
+        except ValueError:
+            raise PublishError('invalid allowed range') from None
+        middlewares.append(obj('Middleware', '-allow', spec={allow_kind: {'sourceRange': ranges}}))
+    elif spec.access == 'public_auth':
+        middlewares.append(obj('Middleware', spec={'basicAuth': {'secret': auth_secret, 'removeHeader': True}}))
+    if spec.host_header:
+        middlewares.append(obj('Middleware', '-host', spec={'headers': {'customRequestHeaders': {'Host': spec.host_header}}}))
+    backend = {'name': name, 'port': port, 'scheme': scheme}
+    if spec.skip_tls_verify and scheme == 'https':
+        manifests.append(obj('ServersTransport', '-tls', spec={'insecureSkipVerify': True}))
+        backend['serversTransport'] = name + '-tls'
+    rule = {'match': 'Host(`' + spec.hostname + '`)', 'kind': 'Rule', 'services': [backend]}
+    if middlewares:
+        rule['middlewares'] = [{'name': item['metadata']['name']} for item in middlewares]
+    ingress = {'entryPoints': [entrypoint], 'routes': [rule]}
+    if spec.tls:
+        ingress['tls'] = {'certResolver': spec.cert_resolver} if spec.cert_resolver else {}
+        if spec.own_tls:
+            # Shared by the routes that must not inherit the proxy's default requirements; it carries no route label.
+            shared = {'name': OWN_TLS, 'namespace': namespace, 'labels': {'app.kubernetes.io/managed-by': MANAGED_BY}}
+            manifests.append({'apiVersion': 'traefik.io/v1alpha1', 'kind': 'TLSOption', 'metadata': shared, 'spec': {'minVersion': 'VersionTLS12'}})
+            ingress['tls']['options'] = {'name': OWN_TLS, 'namespace': namespace}
+    # The route goes last: whatever restricts it exists before anything can reach it.
+    return manifests + middlewares + [obj('IngressRoute', spec=ingress)]
 
 
 def render(manifests):
@@ -168,10 +201,8 @@ def _object_url(manifest):
         return '/api/v1/namespaces/' + ns + '/endpoints/' + nm
     if kind == 'Secret':
         return '/api/v1/namespaces/' + ns + '/secrets/' + nm
-    if kind == 'Middleware':
-        return '/apis/traefik.io/v1alpha1/namespaces/' + ns + '/middlewares/' + nm
-    if kind == 'IngressRoute':
-        return '/apis/traefik.io/v1alpha1/namespaces/' + ns + '/ingressroutes/' + nm
+    if kind in _TRAEFIK_PLURALS:
+        return _TRAEFIK + ns + '/' + _TRAEFIK_PLURALS[kind] + '/' + nm
     raise PublishError('unsupported kind')
 
 
@@ -245,21 +276,55 @@ def apply(manifests, *, transport=None):
         raise PublishError('apply failed: ' + type(exc).__name__) from None
 
 
+def _source_list_kept(manifests, transport):
+    """Whether the cluster really stored the source list. A proxy that does not know the field may drop it silently."""
+    for manifest in manifests:
+        wanted = manifest.get('spec') or {}
+        if manifest.get('kind') != 'Middleware' or not (set(wanted) & {'ipAllowList', 'ipWhiteList'}):
+            continue
+        try:
+            with _client(transport) as client:
+                response = client.get(_object_url(manifest))
+            stored = response.json().get('spec') if response.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            stored = None
+        return isinstance(stored, dict) and all(stored.get(key) == value for key, value in wanted.items())
+    return True
+
+
+def apply_route(spec, *, namespace, auth_secret, transport=None):
+    """Apply one route and return the objects written. Traefik before 3 calls a source list ipWhiteList, so both names are tried."""
+    failure = None
+    for allow_kind in ('ipAllowList', 'ipWhiteList'):
+        manifests = build_route_manifests(spec, namespace=namespace, auth_secret=auth_secret, allow_kind=allow_kind)
+        try:
+            apply(manifests, transport=transport)
+        except PublishError as exc:
+            failure = failure or exc
+            if spec.access == 'private' and str(exc).startswith('PATCH Middleware'):
+                continue
+            raise
+        if _source_list_kept(manifests, transport):
+            return manifests
+        delete(spec.id, transport=transport)
+        failure = failure or PublishError('the cluster did not keep the list of allowed sources')
+    raise failure
+
+
 def delete(route_id, *, transport=None):
     _validate_route_id(route_id)
-    name = 'gh-' + route_id
     namespace = current_namespace()
     failures = []
     with _client(transport) as client:
-        for kind in ('IngressRoute', 'Middleware', 'Endpoints', 'Service'):
-            manifest = {'kind': kind, 'metadata': {'name': name, 'namespace': namespace}}
+        for kind, suffix in _ROUTE_OBJECTS:
+            manifest = {'kind': kind, 'metadata': {'name': 'gh-' + route_id + suffix, 'namespace': namespace}}
             url = _object_url(manifest)
             try:
                 response = client.get(url)
             except httpx.HTTPError as exc:
                 failures.append(kind + ': GET failed: ' + type(exc).__name__)
                 continue
-            if response.status_code == 404:
+            if response.status_code == 404 or (response.status_code == 403 and kind in _LATER_KINDS):
                 continue
             if response.status_code != 200:
                 failures.append(kind + ': GET failed: ' + str(response.status_code))
@@ -286,17 +351,18 @@ def delete(route_id, *, transport=None):
 def exists(route_id, *, transport=None):
     _validate_route_id(route_id)
     namespace = current_namespace()
-    manifest = {'kind': 'IngressRoute', 'metadata': {'name': 'gh-' + route_id, 'namespace': namespace}}
     with _client(transport) as client:
-        try:
-            response = client.get(_object_url(manifest))
-        except httpx.HTTPError as exc:
-            raise PublishError('GET IngressRoute failed: ' + type(exc).__name__) from None
-        if response.status_code == 200:
-            return True
-        if response.status_code == 404:
-            return False
-        raise PublishError('GET IngressRoute failed: ' + str(response.status_code))
+        for kind in ('IngressRoute', 'IngressRouteTCP'):
+            manifest = {'kind': kind, 'metadata': {'name': 'gh-' + route_id, 'namespace': namespace}}
+            try:
+                response = client.get(_object_url(manifest))
+            except httpx.HTTPError as exc:
+                raise PublishError('GET ' + kind + ' failed: ' + type(exc).__name__) from None
+            if response.status_code == 200:
+                return True
+            if response.status_code != 404 and not (response.status_code == 403 and kind in _LATER_KINDS):
+                raise PublishError('GET ' + kind + ' failed: ' + str(response.status_code))
+    return False
 
 
 def write_users_secret(line, *, transport=None):

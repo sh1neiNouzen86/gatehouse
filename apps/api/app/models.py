@@ -84,6 +84,20 @@ class Deployment(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
 
 
+class DeploymentOptions(Base):
+    """Per-deployment settings and what was actually published. A separate table, so an existing database only gains it."""
+
+    __tablename__ = 'deployment_options'
+    deployment_id: Mapped[str] = mapped_column(String, ForeignKey('deployments.id'), primary_key=True)
+    host_header: Mapped[str] = mapped_column(String, nullable=False, default='')
+    skip_tls_verify: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    tunnel_id: Mapped[str] = mapped_column(String, nullable=False, default='')
+    # "cluster" or "file": how the live route was written, so it is always removed the same way.
+    published_runtime: Mapped[str] = mapped_column(String, nullable=False, default='')
+    # The service URL of the tunnel rule Gatehouse added; empty when it added none.
+    tunnel_service: Mapped[str] = mapped_column(String, nullable=False, default='')
+
+
 class AuditEvent(Base):
     __tablename__ = 'audit_events'
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)

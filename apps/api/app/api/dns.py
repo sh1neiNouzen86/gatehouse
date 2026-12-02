@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app import audit
 from app.db import get_db
-from app.models import DnsConnection, Domain
+from app.models import Deployment, DnsConnection, Domain
 from app.schemas import DnsConnectionCreate, DnsConnectionOut, DomainCreate, DomainOut
 from app.security import credential_hint, decrypt_credential, encrypt_credential
 
@@ -64,6 +64,21 @@ def create_domain(payload: DomainCreate, db: Session = Depends(get_db)):
     db.refresh(domain)
     audit.record(db, 'api', 'domain.create', 'domain', domain.id, {'zone': domain.zone})
     return domain_out(domain)
+
+
+@router.delete('/domains/{domain_id}')
+def delete_domain(domain_id: str, db: Session = Depends(get_db)):
+    domain = db.query(Domain).filter(Domain.id == domain_id).first()
+    if domain is None:
+        raise HTTPException(status_code=404, detail='domain not found')
+    zone = domain.zone.lower()
+    live = db.query(Deployment).filter(Deployment.state.in_(['APPROVED', 'APPLYING', 'ACTIVE', 'VERIFICATION_FAILED', 'APPLY_FAILED'])).all()
+    if any(row.hostname == zone or row.hostname.endswith('.' + zone) for row in live):
+        raise HTTPException(status_code=409, detail='disable or cancel the deployments under this domain first')
+    db.delete(domain)
+    db.commit()
+    audit.record(db, 'api', 'domain.delete', 'domain', domain_id, {'zone': zone})
+    return {'deleted': True}
 
 
 @router.get('/domains', response_model=list[DomainOut])

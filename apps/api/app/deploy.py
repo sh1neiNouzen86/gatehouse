@@ -8,13 +8,12 @@ from datetime import datetime, timezone
 
 from gatehouse_shared.models import RouteSpec
 
-from app import audit, basic_auth, dns_records, publish_k8s
+from app import audit, basic_auth, cloudflare_outside, dns_ops, dns_records, publish_k8s
 from app.config import get_settings
-from app.models import AuditEvent, Deployment, DnsConnection, Domain, Service
+from app.models import AuditEvent, Deployment, DeploymentOptions, DnsConnection, Domain, Node, Service
+from app.plan import PUBLIC_ACCESS, plan_for
 
 logger = logging.getLogger(__name__)
-
-PUBLIC_ACCESS = ('public', 'public_auth')
 
 
 class RouteNotRemoved(RuntimeError):
@@ -75,7 +74,8 @@ def transition(deployment, target):
 def build_route_spec(deployment, service):
     host = service.address or ''
     backend = service.protocol + '://' + host + ':' + str(service.port)
-    return RouteSpec(id=deployment.id, hostname=deployment.hostname.lower(), backend_url=backend, access=deployment.access, ingress=deployment.ingress, tls=True)
+    protocol = 'tcp' if service.protocol == 'tcp' else 'http'
+    return RouteSpec(id=deployment.id, hostname=deployment.hostname.lower(), backend_url=backend, access=deployment.access, ingress=deployment.ingress, tls=True, protocol=protocol)
 
 
 def _traefik():
@@ -93,16 +93,27 @@ def _conflicts_as_dicts(conflicts):
     return out
 
 
-def uses_cluster(deployment):
-    """Public direct routes go to the cluster's public entrypoint when one is configured; everything else is a Traefik file."""
-    return deployment.ingress == 'direct' and deployment.access in PUBLIC_ACCESS and bool(get_settings().gatehouse_public_entrypoint)
+def options_for(db, deployment, create=False):
+    row = db.get(DeploymentOptions, deployment.id)
+    if row is None and create:
+        row = DeploymentOptions(deployment_id=deployment.id)
+        db.add(row)
+        db.flush()
+    return row
 
 
-def cluster_manifests(deployment, spec):
+def plan_of(db, deployment, service):
+    node = db.query(Node).filter(Node.id == service.node_id).first()
+    return plan_for(deployment, service, node, options_for(db, deployment))
+
+
+def cluster_manifests(spec):
+    return publish_k8s.build_route_manifests(spec, namespace=publish_k8s.current_namespace(), auth_secret=get_settings().gatehouse_basic_auth_secret)
+
+
+def manages_cloudflare():
     settings = get_settings()
-    return publish_k8s.build_manifests(deployment.id, spec.hostname, spec.backend_url, spec.access, namespace=publish_k8s.current_namespace(),
-                                       entrypoint=settings.gatehouse_public_entrypoint, cert_resolver=settings.gatehouse_public_cert_resolver,
-                                       auth_secret=settings.gatehouse_basic_auth_secret)
+    return settings.gatehouse_live_dns and settings.gatehouse_manage_cloudflare
 
 
 def domain_for(db, hostname):
@@ -116,9 +127,10 @@ def domain_for(db, hostname):
     return best, db.query(DnsConnection).filter(DnsConnection.id == best.dns_connection_id).first()
 
 
-def record_kind(deployment):
-    """Which address a hostname points at. A private route always points at the tailnet proxy, whatever the ingress says."""
-    return 'tailscale' if deployment.access == 'private' else deployment.ingress
+def _tunnel_target(options):
+    if options is not None and options.tunnel_id:
+        return options.tunnel_id + '.cfargotunnel.com'
+    return get_settings().gatehouse_tunnel_target
 
 
 def _other_specs(db, exclude_id):
@@ -136,88 +148,102 @@ def _other_specs(db, exclude_id):
 def validate_deployment(db, deployment):
     service = db.query(Service).filter(Service.id == deployment.service_id).first()
     checks = []
+
+    def check(name, ok, detail):
+        checks.append({'name': name, 'ok': bool(ok), 'detail': detail})
+
     if service is None:
-        checks.append({'name': 'service exists', 'ok': False, 'detail': 'service not found'})
+        check('service exists', False, 'service not found')
         return checks, None
     if service.classification == 'sensitive':
-        checks.append({'name': 'service not sensitive', 'ok': False, 'detail': service.classification_reason})
+        private = deployment.access == 'private'
+        check('service not sensitive', private, 'sensitive, so private only: ' + service.classification_reason)
     else:
-        checks.append({'name': 'service not sensitive', 'ok': True, 'detail': service.classification_reason or 'ok'})
+        check('service not sensitive', True, service.classification_reason or 'ok')
     hostname = deployment.hostname.lower()
     traefik = _traefik()
     valid = traefik.is_valid_hostname(hostname)
-    checks.append({'name': 'hostname valid', 'ok': valid, 'detail': hostname if valid else 'invalid hostname'})
+    check('hostname valid', valid, hostname if valid else 'invalid hostname')
     if not valid:
         return checks, None
-    spec = build_route_spec(deployment, service)
-    conflicts = _conflicts_as_dicts(traefik.detect_conflicts(_other_specs(db, deployment.id) + [spec]))
-    checks.append({'name': 'no conflicts', 'ok': len(conflicts) == 0, 'detail': '; '.join(c['kind'] + ': ' + c['detail'] for c in conflicts) if conflicts else 'no conflicts'})
-    try:
-        config = traefik.build_dynamic_config([spec])
-    except ValueError as exc:
-        checks.append({'name': 'config valid', 'ok': False, 'detail': str(exc)})
+    plan = plan_of(db, deployment, service)
+    check('case supported', plan.supported, plan.reason or plan.protocol + ' ' + plan.exposure + ' over ' + deployment.ingress)
+    if not plan.supported:
         return checks, None
-    errors = traefik.validate_config(config)
-    checks.append({'name': 'config valid', 'ok': len(errors) == 0, 'detail': '; '.join(errors) if errors else 'valid'})
-    if uses_cluster(deployment):
-        in_cluster = publish_k8s.enabled()
-        checks.append({'name': 'public entrypoint', 'ok': in_cluster, 'detail': get_settings().gatehouse_public_entrypoint if in_cluster else 'a public entrypoint is configured but Gatehouse is not running in the cluster'})
+    conflicts = _conflicts_as_dicts(traefik.detect_conflicts(_other_specs(db, deployment.id) + [build_route_spec(deployment, service)]))
+    check('no conflicts', not conflicts, '; '.join(c['kind'] + ': ' + c['detail'] for c in conflicts) if conflicts else 'no conflicts')
+    config, errors, manifests = None, [], None
+    if plan.route == 'proxy' and plan.runtime == 'file':
         try:
-            cluster_manifests(deployment, spec)
-            checks.append({'name': 'cluster route', 'ok': True, 'detail': 'objects in namespace ' + publish_k8s.current_namespace()})
+            config = traefik.build_dynamic_config([plan.spec])
+        except ValueError as exc:
+            check('config valid', False, str(exc))
+            return checks, None
+        errors = traefik.validate_config(config)
+        check('config valid', not errors, '; '.join(errors) if errors else 'valid')
+    elif plan.route == 'proxy':
+        ready = publish_k8s.enabled()
+        check('cluster available', ready, 'publishing into the cluster' if ready else 'the publisher is set to cluster but Gatehouse is not running in one')
+        try:
+            manifests = cluster_manifests(plan.spec)
+            check('config valid', True, 'objects in namespace ' + publish_k8s.current_namespace())
         except publish_k8s.PublishError as exc:
-            checks.append({'name': 'cluster route', 'ok': False, 'detail': str(exc)})
-        if deployment.access == 'public_auth':
-            ready = basic_auth.users_line() is not None
-            checks.append({'name': 'sign-in set', 'ok': ready, 'detail': 'username and password stored' if ready else 'set the username and password for public routes first'})
-    return checks, {'spec': spec, 'conflicts': conflicts, 'config': config, 'errors': errors}
+            check('config valid', False, str(exc))
+    if plan.auth:
+        ready = basic_auth.users_line() is not None
+        check('sign-in set', ready, 'username and password stored' if ready else 'set the username and password for public routes first')
+    if plan.dns == 'proxy':
+        address = get_settings().gatehouse_proxy_address
+        check('proxy address configured', address, address or 'set GATEHOUSE_PROXY_ADDRESS to the proxy host address')
+    return checks, {'plan': plan, 'service': service, 'conflicts': conflicts, 'config': config, 'errors': errors, 'manifests': manifests}
 
 
 def build_preview(db, deployment):
     service = db.query(Service).filter(Service.id == deployment.service_id).first()
-    domain = None
     checks, info = validate_deployment(db, deployment)
-    traefik = _traefik()
-    spec = info['spec'] if info else None
-    yaml_text = ''
-    if spec is not None:
-        if uses_cluster(deployment):
-            try:
-                yaml_text = publish_k8s.render(cluster_manifests(deployment, spec))
-            except publish_k8s.PublishError:
-                yaml_text = ''
-        else:
-            yaml_text = traefik.render_yaml(traefik.build_dynamic_config([spec]))
+    plan = info['plan'] if info else None
     settings = get_settings()
-    dns_provider = None
-    dns_changes = []
-    for candidate in db.query(Domain).order_by(Domain.zone).all():
-        if deployment.hostname == candidate.zone or deployment.hostname.endswith('.' + candidate.zone):
-            if dns_provider is None or len(candidate.zone) > len(domain.zone):
-                domain, dns_provider = candidate, candidate.provider
-    kind = record_kind(deployment)
-    proxied = dns_provider == 'cloudflare'
-    if kind == 'tunnel':
-        target = settings.gatehouse_tunnel_target
-        detail = 'existing-tunnel is read-only: the owner adds this hostname to the tunnel'
-        checks.append({'name': 'tunnel route', 'ok': True, 'detail': detail + ('; Gatehouse writes only the CNAME' if target else '; no DNS change is proposed')})
-        if target:
-            dns_changes = [{'action': 'create', 'type': 'CNAME', 'name': deployment.hostname, 'content': target, 'proxied': proxied}]
-    elif kind == 'direct':
-        content = settings.gatehouse_public_address or 'public address of this network, looked up when applied'
-        dns_changes = [{'action': 'create', 'type': 'A', 'name': deployment.hostname, 'content': content, 'proxied': proxied}]
-    else:
-        proxy_address = settings.gatehouse_proxy_address
-        checks.append({'name': 'proxy address configured', 'ok': bool(proxy_address), 'detail': proxy_address or 'set GATEHOUSE_PROXY_ADDRESS to the proxy host address'})
-        if proxy_address:
-            dns_changes = [{'action': 'create', 'type': 'A', 'name': deployment.hostname, 'content': proxy_address}]
-    status = 'ready'
-    if not settings.gatehouse_live_dns:
-        status = 'skipped (dry run)'
+    domain, _ = domain_for(db, deployment.hostname)
+    dns_provider = domain.provider if domain else None
+    yaml_text, dns_changes = '', []
+    if info and info['manifests']:
+        yaml_text = publish_k8s.render(info['manifests'])
+    elif info and info['config']:
+        yaml_text = _traefik().render_yaml(info['config'])
+    if plan is not None:
+        options = options_for(db, deployment)
+        proxied = plan.proxied and dns_provider == 'cloudflare'
+        if plan.dns == 'tunnel':
+            target = _tunnel_target(options)
+            if manages_cloudflare() and options is not None and options.tunnel_id:
+                detail = 'Gatehouse adds this hostname to the chosen tunnel when applied'
+            else:
+                detail = 'the owner adds this hostname to the tunnel' + ('; Gatehouse writes only the CNAME' if target else '; no DNS change is proposed')
+            checks.append({'name': 'tunnel route', 'ok': True, 'detail': detail})
+            if target:
+                dns_changes = [{'action': 'create', 'type': 'CNAME', 'name': deployment.hostname, 'content': target, 'proxied': proxied}]
+        else:
+            if plan.dns == 'public':
+                content = settings.gatehouse_public_address or 'public address of this network, looked up when applied'
+            elif plan.dns == 'node':
+                content = _node_address(db, service)
+            else:
+                content = settings.gatehouse_proxy_address
+            if content:
+                dns_changes = [{'action': 'create', 'type': 'A', 'name': deployment.hostname, 'content': content, 'proxied': proxied}]
+    status = 'ready' if settings.gatehouse_live_dns else 'skipped (dry run)'
     service_dict = None
     if service is not None:
         service_dict = {'id': service.id, 'name': service.name, 'node_id': service.node_id, 'node_name': service.node_name, 'address': service.address, 'port': service.port, 'protocol': service.protocol, 'source': service.source, 'classification': service.classification, 'classification_reason': service.classification_reason, 'health': service.health, 'exposure': service.exposure, 'notes': service.notes, 'created_at': service.created_at}
-    return {'service': service_dict, 'backend': spec.backend_url if spec else '', 'hostname': deployment.hostname, 'dns_provider': dns_provider, 'dns_changes': dns_changes, 'ingress': deployment.ingress, 'tls': True, 'access': deployment.access, 'status': status, 'traefik_yaml': yaml_text, 'conflicts': info['conflicts'] if info else [], 'checks': checks}
+    backend = ''
+    if plan is not None:
+        backend = plan.spec.backend_url if plan.spec else 'no proxy: clients connect to ' + (service.address or '') + ':' + str(service.port)
+    return {'service': service_dict, 'backend': backend, 'hostname': deployment.hostname, 'dns_provider': dns_provider, 'dns_changes': dns_changes, 'ingress': deployment.ingress, 'tls': bool(plan and plan.spec and plan.spec.tls), 'access': deployment.access, 'status': status, 'traefik_yaml': yaml_text, 'conflicts': info['conflicts'] if info else [], 'checks': checks}
+
+
+def _node_address(db, service):
+    node = db.query(Node).filter(Node.id == service.node_id).first()
+    return (node.tailscale_ip or '') if node else ''
 
 
 def _dynamic_path(deployment):
@@ -238,40 +264,97 @@ def _finish(db, deployment, state, errors=None):
     return deployment
 
 
-def _remove_route(deployment):
-    if uses_cluster(deployment):
+def _remove_route(db, deployment):
+    """Take the route down however it was written. Deleting something that is not there is not an error."""
+    options = options_for(db, deployment)
+    written = options.published_runtime if options else ''
+    path = _dynamic_path(deployment)
+    if os.path.exists(path):
+        os.remove(path)
+    if written == 'cluster' or (not written and publish_k8s.enabled()):
         try:
             publish_k8s.delete(deployment.id)
         except publish_k8s.PublishError as exc:
             raise RouteNotRemoved('the route could not be removed from the cluster: ' + str(exc)) from None
+
+
+def _tunnel_connection(db, deployment):
+    domain, conn = domain_for(db, deployment.hostname)
+    if conn is None or conn.provider != 'cloudflare':
+        raise cloudflare_outside.OutsideRefused('a tunnel needs a Cloudflare DNS connection covering this hostname')
+    try:
+        return domain, dns_ops.read_credential(conn)
+    except dns_ops.CredentialUnreadable:
+        raise cloudflare_outside.OutsideError('could not read the DNS credential') from None
+
+
+def _add_tunnel_rule(db, deployment, plan):
+    """Only from apply. Without permission to manage Cloudflare, or without a chosen tunnel, the owner adds the hostname."""
+    options = options_for(db, deployment)
+    if plan.dns != 'tunnel' or not manages_cloudflare() or options is None or not options.tunnel_id:
         return
-    path = _dynamic_path(deployment)
-    if os.path.exists(path):
-        os.remove(path)
+    origin = get_settings().gatehouse_tunnel_origin
+    if not origin:
+        raise cloudflare_outside.OutsideRefused('set GATEHOUSE_TUNNEL_ORIGIN to this proxy as the tunnel host reaches it')
+    domain, token = _tunnel_connection(db, deployment)
+    try:
+        added = asyncio.run(cloudflare_outside.add_tunnel_hostname(token, domain.zone, options.tunnel_id, deployment.hostname, origin,
+                                                                   no_tls_verify=plan.spec.tls and not plan.spec.cert_resolver))
+    except cloudflare_outside.OutsideUncertain:
+        # It may be there: remember it, so that undoing this publication tries to take it out again.
+        options.tunnel_service = origin
+        db.commit()
+        raise
+    if added:
+        options.tunnel_service = origin
+        db.commit()
+        audit.record(db, 'api', 'tunnel.hostname_added', 'deployment', deployment.id, {'hostname': deployment.hostname, 'tunnel': options.tunnel_id})
+
+
+def _remove_tunnel_rule(db, deployment):
+    """Remove the tunnel rule this deployment added. Returns notes for anything left behind."""
+    options = options_for(db, deployment)
+    if options is None or not options.tunnel_service:
+        return []
+    if not manages_cloudflare():
+        return ['the tunnel hostname was left in place: managing Cloudflare is switched off']
+    try:
+        domain, token = _tunnel_connection(db, deployment)
+        removed = asyncio.run(cloudflare_outside.remove_tunnel_hostname(token, domain.zone, options.tunnel_id, deployment.hostname, options.tunnel_service))
+    except (cloudflare_outside.OutsideRefused, cloudflare_outside.OutsideError) as exc:
+        return ['the tunnel hostname was left in place: ' + str(exc)]
+    except Exception as exc:
+        logger.error('tunnel cleanup failed unexpectedly for deployment %s: %s', deployment.id, type(exc).__name__)
+        return ['the tunnel hostname was left in place: unexpected error']
+    options.tunnel_service = ''
+    db.commit()
+    audit.record(db, 'api', 'tunnel.hostname_removed', 'deployment', deployment.id, {'hostname': deployment.hostname, 'removed': removed})
+    return [] if removed else ['the tunnel rule Gatehouse added was already changed or gone: nothing was removed']
 
 
 def wrote_dns_record(db, deployment):
     return db.query(AuditEvent).filter(AuditEvent.action == 'dns.record_written', AuditEvent.target_id == deployment.id).first() is not None
 
 
-async def _publish_record(deployment, domain, conn):
+async def _publish_record(hostname, plan, domain, conn, node_address, tunnel_target):
     settings = get_settings()
-    kind = record_kind(deployment)
-    public_address = await dns_records.detect_public_address() if kind == 'direct' else ''
-    record = dns_records.desired_record(conn.provider, kind, deployment.hostname, public_address=public_address,
-                                        proxy_address=settings.gatehouse_proxy_address, tunnel_target=settings.gatehouse_tunnel_target)
-    return await dns_records.publish(conn, domain.zone, deployment.hostname, record)
+    public_address = await dns_records.detect_public_address() if plan.dns == 'public' else ''
+    kind = {'public': 'direct', 'tunnel': 'tunnel'}.get(plan.dns, 'tailscale')
+    record = dns_records.desired_record(conn.provider, kind, hostname, public_address=public_address,
+                                        proxy_address=node_address if plan.dns == 'node' else settings.gatehouse_proxy_address,
+                                        tunnel_target=tunnel_target, proxied=plan.proxied and conn.provider == 'cloudflare')
+    return await dns_records.publish(conn, domain.zone, hostname, record)
 
 
-def _write_dns(db, deployment):
+def _write_dns(db, deployment, plan, service):
     """Only reached from apply, so only for an approved deployment, and only with real DNS switched on."""
-    settings = get_settings()
-    if not settings.gatehouse_live_dns or (record_kind(deployment) == 'tunnel' and not settings.gatehouse_tunnel_target):
+    target = _tunnel_target(options_for(db, deployment))
+    if not get_settings().gatehouse_live_dns or (plan.dns == 'tunnel' and not target):
         return
     domain, conn = domain_for(db, deployment.hostname)
     if conn is None:
         raise dns_records.DnsRefused('no DNS connection covers this hostname')
-    written = asyncio.run(_publish_record(deployment, domain, conn))
+    written = asyncio.run(_publish_record(deployment.hostname, plan, domain, conn, _node_address(db, service), target))
     audit.record(db, 'api', 'dns.record_written', 'deployment', deployment.id, {'type': written.type, 'name': written.name, 'content': written.content, 'proxied': written.proxied})
 
 
@@ -308,20 +391,30 @@ def apply_deployment(db, deployment):
         # Anything unforeseen must not leave a route published with the deployment stuck in APPLYING, which nothing can disable.
         logger.error('apply failed unexpectedly for deployment %s: %s', deployment.id, type(exc).__name__)
         db.rollback()
-        try:
-            _remove_route(deployment)
-        except Exception:
-            return _finish(db, deployment, 'VERIFICATION_FAILED', ['apply failed unexpectedly and the route could not be removed: disable it'])
-        return _finish(db, deployment, 'APPLY_FAILED', ['apply failed unexpectedly; the route was removed'])
+        return _undo(db, deployment, 'apply failed unexpectedly')
+
+
+def _undo(db, deployment, reason):
+    """Never leave anything published for a publication that failed."""
+    notes = _remove_tunnel_rule(db, deployment)
+    try:
+        _remove_route(db, deployment)
+    except Exception:
+        return _finish(db, deployment, 'VERIFICATION_FAILED', [reason, 'the route could not be removed: disable it'] + notes)
+    return _finish(db, deployment, 'APPLY_FAILED', [reason] + notes)
 
 
 def _publish(db, deployment, info):
     traefik = _traefik()
+    plan = info['plan']
     store = traefik.RevisionStore(_revision_dir(deployment))
-    if uses_cluster(deployment):
+    options = options_for(db, deployment, create=True)
+    # Recorded before anything is written, so a half-finished publication is still removed the right way.
+    options.published_runtime = plan.runtime if plan.route == 'proxy' else 'none'
+    db.commit()
+    if plan.route == 'proxy' and plan.runtime == 'cluster':
         try:
-            manifests = cluster_manifests(deployment, info['spec'])
-            publish_k8s.apply(manifests)
+            manifests = publish_k8s.apply_route(plan.spec, namespace=publish_k8s.current_namespace(), auth_secret=get_settings().gatehouse_basic_auth_secret)
         except publish_k8s.PublishError as exc:
             return _finish(db, deployment, 'APPLY_FAILED', [str(exc)])
         deployment.revision = store.save(publish_k8s.render(manifests))
@@ -331,33 +424,30 @@ def _publish(db, deployment, info):
             present = False
         if not present:
             return _finish(db, deployment, 'VERIFICATION_FAILED', ['the route could not be read back from the cluster'])
-    else:
+    elif plan.route == 'proxy':
         path = _dynamic_path(deployment)
         yaml_text = traefik.render_yaml(info['config'])
         traefik.write_atomic(path, yaml_text)
         deployment.revision = store.save(yaml_text)
         if not os.path.exists(path):
             return _finish(db, deployment, 'VERIFICATION_FAILED', ['traefik file missing after write'])
-        errors = traefik.validate_config(info['config'])
-        if errors:
-            return _finish(db, deployment, 'VERIFICATION_FAILED', errors)
     try:
-        _write_dns(db, deployment)
+        _add_tunnel_rule(db, deployment, plan)
+    except (cloudflare_outside.OutsideRefused, cloudflare_outside.OutsideError) as exc:
+        return _undo(db, deployment, 'tunnel: ' + str(exc))
+    try:
+        _write_dns(db, deployment, plan, info['service'])
     except (dns_records.DnsRefused, dns_records.DnsError) as exc:
-        # Never leave a route up for a publication that failed.
-        try:
-            _remove_route(deployment)
-        except RouteNotRemoved as left:
-            return _finish(db, deployment, 'VERIFICATION_FAILED', ['DNS: ' + str(exc), str(left)])
-        return _finish(db, deployment, 'APPLY_FAILED', ['DNS: ' + str(exc)])
+        return _undo(db, deployment, 'DNS: ' + str(exc))
     return _finish(db, deployment, 'ACTIVE')
 
 
 def rollback_deployment(db, deployment):
     if 'ROLLED_BACK' not in ALLOWED_TRANSITIONS.get(deployment.state, []):
         raise ValueError('cannot move from ' + deployment.state + ' to ROLLED_BACK')
+    options = options_for(db, deployment)
     # A public cluster route is always taken down: restoring an older copy of it would leave it open to the internet.
-    if not uses_cluster(deployment):
+    if (options is None and not publish_k8s.enabled()) or (options is not None and options.published_runtime == 'file'):
         traefik = _traefik()
         store = traefik.RevisionStore(_revision_dir(deployment))
         text = store.previous(deployment.revision) if deployment.revision else None
@@ -366,15 +456,15 @@ def rollback_deployment(db, deployment):
             ids = store.list()
             deployment.revision = ids[ids.index(deployment.revision) - 1]
             return _finish(db, deployment, 'ROLLED_BACK')
-    _remove_route(deployment)
-    return _finish(db, deployment, 'ROLLED_BACK', _remove_dns(db, deployment))
+    _remove_route(db, deployment)
+    return _finish(db, deployment, 'ROLLED_BACK', _remove_tunnel_rule(db, deployment) + _remove_dns(db, deployment))
 
 
 def disable_deployment(db, deployment):
     if 'DISABLED' not in ALLOWED_TRANSITIONS.get(deployment.state, []):
         raise ValueError('cannot move from ' + deployment.state + ' to DISABLED')
-    _remove_route(deployment)
-    return _finish(db, deployment, 'DISABLED', _remove_dns(db, deployment))
+    _remove_route(db, deployment)
+    return _finish(db, deployment, 'DISABLED', _remove_tunnel_rule(db, deployment) + _remove_dns(db, deployment))
 
 
 def disable_all_public(db):

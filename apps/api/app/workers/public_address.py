@@ -1,6 +1,6 @@
 """Keep direct public DNS records pointing at this network's current public address.
 
-Runs only with real DNS switched on and a public entrypoint configured, and only touches records an ACTIVE deployment wrote.
+Runs only with real DNS switched on, and only touches records an ACTIVE public direct deployment wrote.
 """
 from __future__ import annotations
 
@@ -12,15 +12,16 @@ from sqlalchemy.orm import Session
 from app import audit, dns_records
 from app.config import get_settings
 from app.db import get_engine
-from app.deploy import PUBLIC_ACCESS, domain_for, wrote_dns_record
+from app.deploy import domain_for, wrote_dns_record
 from app.models import Deployment
+from app.plan import PUBLIC_ACCESS
 
 logger = logging.getLogger(__name__)
 
 
 async def refresh_once() -> int:
     settings = get_settings()
-    if not settings.gatehouse_live_dns or not settings.gatehouse_public_entrypoint:
+    if not settings.gatehouse_live_dns:
         return 0
     db = Session(bind=get_engine())
     try:

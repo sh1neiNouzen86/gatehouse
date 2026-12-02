@@ -42,13 +42,17 @@ _ROUTE_ID = re.compile(r'^[a-z0-9-]+$')
 PUBLIC_CERT_RESOLVER = 'letsencrypt'
 PRIVATE_CERT_RESOLVER = 'letsencrypt-dns'
 _VALID_ACCESS = ('private', 'public', 'public_auth')
+TAILNET = '100.64.0.0/10'
+OWN_TLS = 'gh-own-tls'
+_ENTRYPOINT = re.compile(r'^[A-Za-z0-9_-]{1,63}$')
+_HOST_VALUE = re.compile(r'^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$')
 
 
 def is_valid_route_id(route_id):
     return isinstance(route_id, str) and bool(_ROUTE_ID.fullmatch(route_id))
 
 
-def is_valid_backend_url(url):
+def is_valid_backend_url(url, schemes=('http', 'https')):
     if not isinstance(url, str) or not url:
         return False
     if any(ord(c) <= 32 for c in url):
@@ -57,7 +61,7 @@ def is_valid_backend_url(url):
         parsed = urlparse(url)
     except ValueError:
         return False
-    if parsed.scheme not in ('http', 'https'):
+    if parsed.scheme not in schemes:
         return False
     if parsed.username is not None or parsed.password is not None:
         return False
@@ -80,43 +84,86 @@ def is_valid_backend_url(url):
     return all(_DNS_LABEL.fullmatch(label) for label in host.split('.'))
 
 
+def allowed_ranges(route):
+    """The sources a private route lets in. A range wider than /8 is not private, so it is refused."""
+    ranges = list(route.allow_cidrs) or [TAILNET]
+    for item in ranges:
+        if ipaddress.ip_network(item, strict=False).prefixlen < 8:
+            raise ValueError('invalid allowed range: refusing to build a private route that wide')
+    return ranges
+
+
+def _check_route(route):
+    if not is_valid_hostname(route.hostname):
+        raise ValueError('invalid hostname: refusing to build a router rule from it')
+    if not is_valid_route_id(route.id):
+        raise ValueError('invalid route id: refusing to build from it')
+    if route.access not in _VALID_ACCESS:
+        raise ValueError('invalid access: refusing to build from it')
+    if route.protocol not in ('http', 'tcp'):
+        raise ValueError('invalid protocol: refusing to build from it')
+    if not is_valid_backend_url(route.backend_url, ('tcp',) if route.protocol == 'tcp' else ('http', 'https')):
+        raise ValueError('invalid backend_url: refusing to build from it')
+    if route.entrypoint and not _ENTRYPOINT.fullmatch(route.entrypoint):
+        raise ValueError('invalid entry point: refusing to build from it')
+    if route.protocol == 'tcp' and route.access != 'public':
+        raise ValueError('a TCP route has no way to restrict or sign in visitors: refusing to build it')
+    if route.host_header and not _HOST_VALUE.fullmatch(route.host_header):
+        raise ValueError('invalid Host header: refusing to build from it')
+
+
 def build_dynamic_config(routes):
-    routers = {}
-    services = {}
-    middlewares = {}
+    http = {'routers': {}, 'services': {}, 'middlewares': {}, 'serversTransports': {}}
+    tcp = {'routers': {}, 'services': {}}
+    options = {}
     for route in sorted(routes, key=lambda r: r.id):
-        if not is_valid_hostname(route.hostname):
-            raise ValueError('invalid hostname: refusing to build a router rule from it')
-        if not is_valid_route_id(route.id):
-            raise ValueError('invalid route id: refusing to build from it')
-        if route.access not in _VALID_ACCESS:
-            raise ValueError('invalid access: refusing to build from it')
-        if not is_valid_backend_url(route.backend_url):
-            raise ValueError('invalid backend_url: refusing to build from it')
+        _check_route(route)
         name = ROUTE_PREFIX + route.id
-        router = {
-            'rule': 'Host(`' + route.hostname + '`)',
-            'entryPoints': ['websecure'] if route.tls else ['web'],
-            'service': name,
-        }
+        entrypoint = route.entrypoint or ('websecure' if route.tls else 'web')
+        if route.protocol == 'tcp':
+            # The proxy only reads the server name and hands the encrypted stream to the service.
+            address = urlparse(route.backend_url).netloc
+            tcp['routers'][name] = {'rule': 'HostSNI(`' + route.hostname + '`)', 'entryPoints': [entrypoint], 'service': name, 'tls': {'passthrough': True}}
+            tcp['services'][name] = {'loadBalancer': {'servers': [{'address': address}]}}
+            continue
+        router = {'rule': 'Host(`' + route.hostname + '`)', 'entryPoints': [entrypoint], 'service': name}
         if route.tls:
-            router['tls'] = {'certResolver': PRIVATE_CERT_RESOLVER if route.access == 'private' else PUBLIC_CERT_RESOLVER}
+            resolver = route.cert_resolver
+            if resolver is None:
+                resolver = PRIVATE_CERT_RESOLVER if route.access == 'private' else PUBLIC_CERT_RESOLVER
+            router['tls'] = {'certResolver': resolver} if resolver else {}
+            if route.own_tls:
+                router['tls']['options'] = OWN_TLS
+                options[OWN_TLS] = {'minVersion': 'VersionTLS12'}
         mids = []
         if route.access == 'private':
-            middlewares['gh-private-only'] = {'ipAllowList': {'sourceRange': ['100.64.0.0/10']}}
-            mids.append('gh-private-only')
+            ranges = allowed_ranges(route)
+            allow = 'gh-private-only' if ranges == [TAILNET] else name + '-allow'
+            http['middlewares'][allow] = {'ipAllowList': {'sourceRange': ranges}}
+            mids.append(allow)
         elif route.access == 'public_auth':
-            middlewares['gh-auth'] = {'basicAuth': {'usersFile': '/etc/traefik/users'}}
+            http['middlewares']['gh-auth'] = {'basicAuth': {'usersFile': route.users_file or '/etc/traefik/users', 'removeHeader': True}}
             mids.append('gh-auth')
+        if route.host_header:
+            http['middlewares'][name + '-host'] = {'headers': {'customRequestHeaders': {'Host': route.host_header}}}
+            mids.append(name + '-host')
         if mids:
             router['middlewares'] = mids
-        routers[name] = router
-        services[name] = {'loadBalancer': {'servers': [{'url': route.backend_url}]}}
-    http = {'routers': routers, 'services': services}
-    if middlewares:
-        # Traefik rejects an empty section and then loads none of the files in the directory.
-        http['middlewares'] = middlewares
-    return {'http': http}
+        balancer = {'servers': [{'url': route.backend_url}]}
+        if route.skip_tls_verify and route.backend_url.startswith('https://'):
+            http['serversTransports'][name + '-tls'] = {'insecureSkipVerify': True}
+            balancer['serversTransport'] = name + '-tls'
+        http['routers'][name] = router
+        http['services'][name] = {'loadBalancer': balancer}
+    # Traefik rejects an empty section and then loads none of the files in the directory.
+    config = {}
+    for key, section in (('http', http), ('tcp', tcp)):
+        filled = {name: value for name, value in section.items() if value}
+        if filled:
+            config[key] = filled
+    if options:
+        config['tls'] = {'options': options}
+    return config
 
 
 def render_yaml(config):
@@ -162,26 +209,32 @@ def detect_conflicts(routes):
             port = parsed.port
         except ValueError:
             port = None
-        if port is not None and port in SENSITIVE_PORTS:
+        # A sensitive service may be published privately; anywhere else its port is refused.
+        if port is not None and port in SENSITIVE_PORTS and route.access != 'private':
             reasons.append('backend port ' + str(port) + ' is sensitive (' + SENSITIVE_PORTS[port] + ')')
         if reasons:
             conflicts.append(Conflict(kind='unsafe_backend', hostname=route.hostname, route_ids=[route.id], detail='; '.join(reasons)))
     return conflicts
 
 
-def validate_config(config):
-    errors = []
-    http = config.get('http') if isinstance(config, dict) else None
-    if not isinstance(http, dict):
-        return ['config missing http section']
-    routers = http.get('routers') or {}
-    services = http.get('services') or {}
-    middlewares = http.get('middlewares') or {}
-    for name in list(routers) + list(services) + list(middlewares):
+def _check_names(errors, names):
+    for name in names:
         if not str(name).startswith('gh-'):
             errors.append('name ' + str(name) + ' does not start with gh-')
         elif not is_valid_route_id(str(name)[3:]):
             errors.append('name ' + str(name) + ' has invalid id suffix')
+
+
+def _check_section(errors, kind, section, options):
+    function, rule_start, field, schemes = ('Host', 'Host(`', 'url', ('http', 'https')) if kind == 'http' else ('HostSNI', 'HostSNI(`', 'address', ('tcp',))
+    routers = section.get('routers') or {}
+    services = section.get('services') or {}
+    middlewares = section.get('middlewares') or {}
+    transports = section.get('serversTransports') or {}
+    for key, value in section.items():
+        if not value:
+            errors.append(kind + ' section ' + str(key) + ' is empty')
+    _check_names(errors, list(routers) + list(services) + list(middlewares) + list(transports))
     for name, router in routers.items():
         if not isinstance(router, dict):
             errors.append('router ' + str(name) + ' is not a mapping')
@@ -189,7 +242,7 @@ def validate_config(config):
         rule = router.get('rule')
         if not rule:
             errors.append('router ' + str(name) + ' has no rule')
-        elif not isinstance(rule, str) or not rule.startswith('Host(`') or not rule.endswith('`)') or not is_valid_hostname(rule[6:-2]):
+        elif not isinstance(rule, str) or not rule.startswith(rule_start) or not rule.endswith('`)') or not is_valid_hostname(rule[len(function) + 2:-2]):
             errors.append('router ' + str(name) + ' has invalid rule')
         svc = router.get('service')
         if not svc:
@@ -199,17 +252,40 @@ def validate_config(config):
         for mid in router.get('middlewares') or []:
             if mid not in middlewares:
                 errors.append('router ' + str(name) + ' references missing middleware ' + str(mid))
-    for svc_name, svc in services.items():
+        wanted = (router.get('tls') or {}).get('options')
+        if wanted and wanted not in options:
+            errors.append('router ' + str(name) + ' references missing TLS options ' + str(wanted))
+    for name, svc in services.items():
         if not isinstance(svc, dict):
-            errors.append('service ' + str(svc_name) + ' is not a mapping')
+            errors.append('service ' + str(name) + ' is not a mapping')
             continue
-        servers = (svc.get('loadBalancer') or {}).get('servers') or []
+        balancer = svc.get('loadBalancer') or {}
+        servers = balancer.get('servers') or []
         if not servers:
-            errors.append('service ' + str(svc_name) + ' has no servers')
+            errors.append('service ' + str(name) + ' has no servers')
         for server in servers:
-            url = server.get('url') if isinstance(server, dict) else None
-            if not is_valid_backend_url(url):
-                errors.append('service ' + str(svc_name) + ' has invalid backend url')
+            value = server.get(field) if isinstance(server, dict) else None
+            if kind == 'tcp':
+                value = 'tcp://' + value if isinstance(value, str) else None
+            if not is_valid_backend_url(value, schemes):
+                errors.append('service ' + str(name) + ' has invalid backend ' + field)
+        transport = balancer.get('serversTransport')
+        if transport and transport not in transports:
+            errors.append('service ' + str(name) + ' references missing transport ' + str(transport))
+
+
+def validate_config(config):
+    if not isinstance(config, dict) or not (config.get('http') or config.get('tcp')):
+        return ['config has no routes']
+    errors = []
+    options = (config.get('tls') or {}).get('options') or {}
+    _check_names(errors, options)
+    for kind in ('http', 'tcp'):
+        if kind in config:
+            if isinstance(config[kind], dict):
+                _check_section(errors, kind, config[kind], options)
+            else:
+                errors.append(kind + ' section is not a mapping')
     return errors
 
 

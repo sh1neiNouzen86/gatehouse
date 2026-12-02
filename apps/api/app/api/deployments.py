@@ -38,8 +38,8 @@ def create_deployment(payload: DeploymentCreate, db: Session = Depends(get_db)):
     domain = db.query(Domain).filter(Domain.id == payload.domain_id).first()
     if domain is None:
         raise HTTPException(status_code=404, detail='domain not found')
-    if service.classification == 'sensitive':
-        raise HTTPException(status_code=422, detail='sensitive service cannot be deployed')
+    if service.classification == 'sensitive' and payload.access != 'private':
+        raise HTTPException(status_code=422, detail='a sensitive service can only be published privately')
     hostname = payload.subdomain.lower() + '.' + domain.zone.lower()
     deployment = Deployment(service_id=service.id, service_name=service.name, hostname=hostname, ingress=payload.ingress, access=payload.access, state='DRAFT', errors_json='[]')
     db.add(deployment)
@@ -95,8 +95,8 @@ def approve_deployment(deployment_id: str, payload: ApproveRequest, db: Session 
     if deployment.state != 'READY_FOR_APPROVAL':
         raise HTTPException(status_code=409, detail='cannot approve from ' + deployment.state)
     service = db.query(Service).filter(Service.id == deployment.service_id).first()
-    if service is not None and service.classification == 'unknown' and not payload.reviewed:
-        raise HTTPException(status_code=422, detail='reviewed:true required when classification is unknown')
+    if service is not None and service.classification in ('unknown', 'sensitive') and not payload.reviewed:
+        raise HTTPException(status_code=422, detail='reviewed:true required when classification is ' + service.classification)
     if deployment.access != 'private' and payload.confirm_hostname != deployment.hostname:
         raise HTTPException(status_code=422, detail='confirm_hostname must match hostname for public deployments')
     deployment.state = 'APPROVED'

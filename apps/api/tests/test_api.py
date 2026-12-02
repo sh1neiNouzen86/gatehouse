@@ -47,12 +47,12 @@ def test_auth_is_required_and_health_is_open(client):
     assert client.get("/api/v1/overview").status_code == 200
 
 
-def test_new_services_are_private_and_sensitive_ones_cannot_deploy(client):
+def test_new_services_are_private_and_sensitive_ones_are_never_published_publicly(client):
     svc, dom, _ = seed(client)
     assert svc["exposure"] == "private" and svc["classification"] == "safe"
     pg = client.post("/api/v1/services", json={"name": "db", "node_id": svc["node_id"], "port": 5432, "protocol": "tcp", "source": "manual"}).json()
     assert pg["classification"] == "sensitive" and pg["exposure"] == "private"
-    refused = deploy(client, pg, dom, "db")
+    refused = deploy(client, pg, dom, "db", access="public", ingress="direct")
     assert refused.status_code == 422
     assert refused.json()["error"]["code"] == "validation_error"
 

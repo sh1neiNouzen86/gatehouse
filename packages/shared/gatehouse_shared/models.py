@@ -19,6 +19,15 @@ class RouteSpec:
     access: Access = "private"
     ingress: Ingress = "tailscale"
     tls: bool = True
+    # Everything below has a default so a plain HTTP route needs nothing extra. app/plan.py fills it per deployment.
+    protocol: str = "http"  # "http", or "tcp" for a TLS passthrough-by-name route (backend_url "tcp://host:port")
+    entrypoint: str = ""  # proxy entry point; empty means "websecure" with tls and "web" without
+    cert_resolver: str | None = None  # None: the default resolver for the access level; "": name no resolver
+    allow_cidrs: tuple[str, ...] = ()  # private routes: allowed sources; empty means the tailnet range
+    host_header: str = ""  # Host sent to the backend instead of the public hostname
+    skip_tls_verify: bool = False  # the backend speaks HTTPS with a certificate nothing signed
+    users_file: str = ""  # file mode public_auth: path of the users file as the proxy sees it
+    own_tls: bool = False  # use a TLS option of Gatehouse's own instead of the proxy's default one
 
 
 @dataclass(frozen=True)

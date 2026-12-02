@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app.api import agent, audit, deployments, dns, dns_zones, integrations, metrics_route, monitor, nodes, overview, public_auth, services
+from app.api import agent, audit, deployments, dns, dns_zones, integrations, metrics_route, monitor, nodes, overview, public_auth, readiness, services
 from app.config import get_settings
 from app.db import init_db
 from app.security import install_logging_filter, require_api_token
@@ -96,6 +96,7 @@ def create_app() -> FastAPI:
     app.include_router(integrations.router, prefix='/api/v1', dependencies=api_auth)
     app.include_router(dns_zones.router, prefix='/api/v1', dependencies=api_auth)
     app.include_router(public_auth.router, prefix='/api/v1', dependencies=api_auth)
+    app.include_router(readiness.router, prefix='/api/v1', dependencies=api_auth)
     app.include_router(monitor.router, prefix='/api/v1', dependencies=api_auth)
     app.include_router(agent.router, prefix='/api/v1')
     app.include_router(metrics_route.router)  # /metrics does its own auth (metrics token or API token)
