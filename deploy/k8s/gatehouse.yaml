@@ -35,6 +35,39 @@ subjects:
     name: gatehouse
     namespace: gatehouse
 ---
+# Publishing public routes (off until GATEHOUSE_PUBLIC_ENTRYPOINT is set): objects in this namespace only, picked up by the
+# cluster's existing Traefik. The one Secret it may change holds the sign-in hash; it cannot read any Secret.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gatehouse-publish
+  namespace: gatehouse
+rules:
+  - apiGroups: ['']
+    resources: ['services', 'endpoints']
+    verbs: ['get', 'create', 'patch', 'delete']
+  - apiGroups: ['traefik.io']
+    resources: ['ingressroutes', 'middlewares']
+    verbs: ['get', 'create', 'patch', 'delete']
+  - apiGroups: ['']
+    resources: ['secrets']
+    resourceNames: ['gatehouse-public-auth']
+    verbs: ['patch']
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gatehouse-publish
+  namespace: gatehouse
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gatehouse-publish
+subjects:
+  - kind: ServiceAccount
+    name: gatehouse
+    namespace: gatehouse
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:

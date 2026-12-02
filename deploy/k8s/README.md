@@ -34,6 +34,16 @@ address and is deployment configuration, not source, so it is set on the cluster
 
     kubectl -n gatehouse set env deployment/gatehouse GATEHOUSE_PROXY_ADDRESS=<proxy host tailscale address>
 
+## Publishing a public route (off by default)
+
+Needs an internet-facing Traefik entrypoint that already exists in the cluster. Gatehouse only adds objects in namespace `gatehouse` (Role `gatehouse-publish`):
+
+    kubectl -n gatehouse set env deployment/gatehouse GATEHOUSE_PUBLIC_ENTRYPOINT=<entrypoint> GATEHOUSE_PUBLIC_CERT_RESOLVER=<resolver>
+
+An app that listens only on the Windows host's loopback is reachable from pods through Rancher's host gateway address; add that address to `GATEHOUSE_PROBE_ALLOW` so it can be monitored. The sign-in for `public_auth` routes is set in the UI and kept as a hash in Secret `gatehouse-public-auth`.
+
+What has to exist outside Gatehouse, and is the owner's to do: the router forwarding to the entrypoint, a certificate resolver that can issue for the hostname, any zone settings the entrypoint depends on, and real DNS (`GATEHOUSE_LIVE_DNS=1` plus a provider token typed into the DNS page).
+
 ## Verified on the production host (2026-12-02)
 
 Observed on the real cluster, not on mocks:

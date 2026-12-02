@@ -1,7 +1,7 @@
 # Build the Gatehouse image on this machine and deploy it to Kubernetes (Rancher Desktop / k3s with the Docker engine).
 # Usage (PowerShell): deploy\k8s\deploy.ps1 [-Context rancher-desktop] [-DataDir D:\services\gatehouse\data] [-Pull] [-SkipBuild] [-DryRun]
 # Changes only: a local image "gatehouse:local", and in the "gatehouse" namespace the objects in gatehouse.yaml plus the
-# cluster-wide read-only ClusterRole/Binding that lists Services, and the data folder (default D:\services\gatehouse\data,
+# cluster-wide read-only ClusterRole/Binding that lists Services, the namespaced publish Role, and the data folder (default D:\services\gatehouse\data,
 # mounted into the pod as /mnt/d/services/gatehouse/data like the other services on this host). It creates the Secret
 # "gatehouse-env" once (random tokens, never printed) and never touches any other namespace.
 [CmdletBinding()]
@@ -75,6 +75,15 @@ if ($secretMissing) {
     } finally { Remove-Item -LiteralPath $envFile -Force -ErrorAction SilentlyContinue }
     Write-Host 'Secret gatehouse-env created.'
 } else { Write-Host 'Secret gatehouse-env already exists and is left untouched.' }
+# Holds the sign-in hash for public routes. Created empty once; Gatehouse patches it when the owner sets a password.
+$ErrorActionPreference = 'Continue'
+$null = & kubectl --context $Context -n gatehouse get secret gatehouse-public-auth -o name 2>$null
+$authMissing = ($LASTEXITCODE -ne 0)
+$ErrorActionPreference = 'Stop'
+if ($authMissing) {
+    $rc = Invoke-Native 'kubectl' @('--context', $Context, '-n', 'gatehouse', 'create', 'secret', 'generic', 'gatehouse-public-auth', '--from-literal=users=')
+    if ($rc -ne 0) { throw 'could not create the public sign-in secret' }
+}
 $ErrorActionPreference = 'Continue'   # kubectl warnings on stderr must not abort under 'Stop' (Windows PowerShell 5.1)
 $manifestText | & kubectl --context $Context apply -f - 2>&1 | ForEach-Object { Write-Host ('' + $_) }
 $applyRc = $LASTEXITCODE
