@@ -70,7 +70,7 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response
   const token = getToken()
   try {
-    res = await fetch(path, {
+    res = await fetch(import.meta.env.BASE_URL + path.slice(1), {
       ...init,
       headers: { ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(init?.headers ?? {}) },
     })

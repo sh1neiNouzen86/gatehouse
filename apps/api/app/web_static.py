@@ -23,6 +23,19 @@ def mount_web(app, web_dir: str | None) -> bool:
     if assets_path.is_dir():
         app.mount('/assets', StaticFiles(directory=str(assets_path)), name='web-assets')
 
+    def _static_file(name: str):
+        path = web_path / name
+        if not path.is_file():
+            return
+
+        async def _serve():
+            return FileResponse(str(path))
+
+        app.get('/' + name)(_serve)
+
+    _static_file('favicon.svg')
+    _static_file('icons.svg')
+
     @app.get('/')
     async def _spa_root():
         return FileResponse(str(index_path))

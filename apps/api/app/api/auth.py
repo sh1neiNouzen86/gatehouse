@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import secrets
 from typing import Literal
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import RedirectResponse
@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app import accounts, audit, oauth
+from app.config import get_settings
 from app.db import get_db
 from app.models import OAuthIdentity, OAuthProvider, UiSession
 from app.security import Principal, decrypt_credential, encrypt_credential, principal_from, require_user
@@ -109,24 +110,25 @@ def oauth_start(provider_id: str, payload: OAuthStartBody, authorization: str | 
 @router.get('/auth/oauth/callback')
 def oauth_callback(state: str | None = Query(default=None, max_length=2048), code: str | None = Query(default=None, max_length=2048), error: str | None = Query(default=None, max_length=2048), db: Session = Depends(get_db)):
     headers = {'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'}
+    base = urlsplit(get_settings().gatehouse_public_url).path.rstrip('/') + '/'
     flow = oauth.flows.take(state) if state else None
     if flow is None:
-        return RedirectResponse(url='/#oauth_error=expired', status_code=303, headers=headers)
+        return RedirectResponse(url=base + '#oauth_error=expired', status_code=303, headers=headers)
     provider = db.query(OAuthProvider).filter(OAuthProvider.id == flow['provider_id']).first()
     if provider is None:
-        return RedirectResponse(url='/#oauth_error=expired', status_code=303, headers=headers)
+        return RedirectResponse(url=base + '#oauth_error=expired', status_code=303, headers=headers)
     if error or not code:
-        return RedirectResponse(url='/#oauth_error=refused', status_code=303, headers=headers)
+        return RedirectResponse(url=base + '#oauth_error=refused', status_code=303, headers=headers)
     try:
         secret = decrypt_credential(provider.client_secret_encrypted)
         subject, display = oauth.identify(provider, secret, code, flow['verifier'], flow['nonce'])
     except oauth.OAuthError:
-        return RedirectResponse(url='/#oauth_error=provider', status_code=303, headers=headers)
+        return RedirectResponse(url=base + '#oauth_error=provider', status_code=303, headers=headers)
     except Exception:
-        return RedirectResponse(url='/#oauth_error=provider', status_code=303, headers=headers)
+        return RedirectResponse(url=base + '#oauth_error=provider', status_code=303, headers=headers)
     ticket = secrets.token_urlsafe(32)
     oauth.tickets.put(oauth.digest(ticket), {'provider_id': provider.id, 'purpose': flow['purpose'], 'browser': flow['browser'], 'subject': subject, 'display': display})
-    return RedirectResponse(url='/#oauth=' + ticket, status_code=303, headers=headers)
+    return RedirectResponse(url=base + '#oauth=' + ticket, status_code=303, headers=headers)
 
 
 @router.post('/auth/oauth/finish')

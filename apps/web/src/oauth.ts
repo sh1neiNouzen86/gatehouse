@@ -36,7 +36,7 @@ async function complete(): Promise<OAuthReturn> {
   try {
     const result = await api.oauthFinish({ ticket: match[2], browser_key: key })
     if (result.token) setToken(result.token)
-    if (result.linked) window.history.replaceState(null, '', '/settings')
+    if (result.linked) window.history.replaceState(null, '', import.meta.env.BASE_URL + 'settings')
     return { linked: result.linked }
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'Sign-in failed.' }
