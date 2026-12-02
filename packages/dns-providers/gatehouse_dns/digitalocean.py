@@ -8,6 +8,9 @@ from gatehouse_shared.models import DNSRecord, OWNER_MARKER, Zone
 from .base import DNSProvider, ProviderError
 
 
+_MAX_PAGES = 100
+
+
 class DigitalOceanProvider(DNSProvider):
     def __init__(self, credential, transport=None):
         super().__init__(credential, transport=transport)
@@ -41,9 +44,20 @@ class DigitalOceanProvider(DNSProvider):
             return name[: -len(domain) - 1]
         return name
 
+    async def _get_all(self, path, key):
+        """Every page of a list endpoint. DigitalOcean returns 20 items per call unless asked, and `links.pages.next` says whether more follow."""
+        out = []
+        for page in range(1, _MAX_PAGES + 1):
+            data = await self._request_json('GET', self._base + path + '?page=' + str(page) + '&per_page=200', headers=self._headers())
+            out.extend(data.get(key) or [])
+            links = data.get('links')
+            pages = links.get('pages') if isinstance(links, dict) else None
+            if not isinstance(pages, dict) or not pages.get('next'):
+                return out
+        raise ProviderError('request failed: too many pages')
+
     async def _retrieve_raw(self, zone_id):
-        data = await self._request_json('GET', self._base + '/domains/' + str(zone_id) + '/records', headers=self._headers())
-        return data.get('domain_records') or []
+        return await self._get_all('/domains/' + str(zone_id) + '/records', 'domain_records')
 
     def _owned_fqdns(self, raw_records, zone_id):
         owned = set()
@@ -62,8 +76,7 @@ class DigitalOceanProvider(DNSProvider):
         return isinstance(data.get('account'), dict)
 
     async def list_zones(self) -> list[Zone]:
-        data = await self._request_json('GET', self._base + '/domains', headers=self._headers())
-        return [Zone(id=str(d.get('name')), name=str(d.get('name'))) for d in data.get('domains') or []]
+        return [Zone(id=str(d.get('name')), name=str(d.get('name'))) for d in await self._get_all('/domains', 'domains')]
 
     async def list_records(self, zone_id) -> list[DNSRecord]:
         raw_records = await self._retrieve_raw(zone_id)

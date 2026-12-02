@@ -9,6 +9,9 @@ def _record_from_cf(raw):
     return DNSRecord(type=str(raw.get('type')), name=str(raw.get('name')), content=str(raw.get('content')), ttl=int(raw.get('ttl') or 300), proxied=bool(raw.get('proxied') or False), id=str(raw.get('id')) if raw.get('id') is not None else None, comment=raw.get('comment'))
 
 
+_MAX_PAGES = 100
+
+
 class CloudflareProvider(DNSProvider):
     def __init__(self, credential, transport=None):
         super().__init__(credential, transport=transport)
@@ -33,15 +36,24 @@ class CloudflareProvider(DNSProvider):
             return result.get('status') == 'active'
         return True
 
+    async def _get_all(self, path, action, per_page):
+        """Every page of a list endpoint. Cloudflare returns 20 zones or 100 records per call unless asked, and silently stops there."""
+        out = []
+        for page in range(1, _MAX_PAGES + 1):
+            data = await self._request_json('GET', self._base + path + '?page=' + str(page) + '&per_page=' + str(per_page), headers=self._headers())
+            self._check(data, action)
+            out.extend(data.get('result') or [])
+            info = data.get('result_info')
+            total = info.get('total_pages') if isinstance(info, dict) else None
+            if not isinstance(total, int) or page >= total:
+                return out
+        raise ProviderError('Cloudflare ' + action + ' failed: too many pages')
+
     async def list_zones(self) -> list[Zone]:
-        data = await self._request_json('GET', self._base + '/zones', headers=self._headers())
-        self._check(data, 'list zones')
-        return [Zone(id=str(z.get('id')), name=str(z.get('name'))) for z in data.get('result') or []]
+        return [Zone(id=str(z.get('id')), name=str(z.get('name'))) for z in await self._get_all('/zones', 'list zones', 50)]
 
     async def list_records(self, zone_id) -> list[DNSRecord]:
-        data = await self._request_json('GET', self._base + '/zones/' + str(zone_id) + '/dns_records', headers=self._headers())
-        self._check(data, 'list records')
-        return [_record_from_cf(r) for r in data.get('result') or []]
+        return [_record_from_cf(r) for r in await self._get_all('/zones/' + str(zone_id) + '/dns_records', 'list records', 100)]
 
     async def create_record(self, zone_id, record) -> DNSRecord:
         payload = {'type': record.type, 'name': record.name, 'content': record.content, 'ttl': record.ttl, 'proxied': record.proxied, 'comment': OWNER_MARKER}

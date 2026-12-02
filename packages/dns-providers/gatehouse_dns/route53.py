@@ -1,4 +1,4 @@
-"""Route 53 adapter. AWS Signature V4 is implemented by hand; it is NOT verified against AWS and has no test."""
+"""Route 53 adapter. AWS Signature V4 is implemented by hand. Its output matched the signature in AWS's published IAM example once, by an inline check on 2026-12-02; there is no saved test, and it has never signed a real Route 53 request."""
 from __future__ import annotations
 
 import hashlib
@@ -33,7 +33,7 @@ def _canonical_query_string(query_params):
     return '&'.join(parts)
 
 
-def _signed_headers(method, path, query_params, body, access_key, secret, service='route53', region='us-east-1', host='route53.amazonaws.com', now=None):
+def _signed_headers(method, path, query_params, body, access_key, secret, service='route53', region='us-east-1', host='route53.amazonaws.com', now=None, extra_headers=None):
     if now is None:
         now = datetime.now(timezone.utc)
     amz_date = now.strftime('%Y%m%dT%H%M%SZ')
@@ -42,7 +42,10 @@ def _signed_headers(method, path, query_params, body, access_key, secret, servic
     canonical_uri = quote(path, safe='/-_.~')
     canonical_query = _canonical_query_string(query_params or {})
     headers = {'host': host, 'x-amz-date': amz_date}
-    if body:
+    if extra_headers:
+        for k, v in extra_headers.items():
+            headers[str(k).lower()] = v
+    if body and 'content-type' not in headers:
         headers['content-type'] = 'application/xml'
     signed_header_names = ';'.join(sorted(headers.keys()))
     canonical_headers = ''.join(k + ':' + headers[k].strip() + chr(10) for k in sorted(headers.keys()))
@@ -53,8 +56,8 @@ def _signed_headers(method, path, query_params, body, access_key, secret, servic
     signature = hmac.new(signing_key, string_to_sign.encode('utf-8'), hashlib.sha256).hexdigest()
     authorization = 'AWS4-HMAC-SHA256 Credential=' + access_key + '/' + scope + ', SignedHeaders=' + signed_header_names + ', Signature=' + signature
     out = {'X-Amz-Date': amz_date, 'Authorization': authorization}
-    if body:
-        out['Content-Type'] = 'application/xml'
+    if 'content-type' in headers:
+        out['Content-Type'] = headers['content-type']
     return out
 
 
@@ -67,6 +70,21 @@ def _child_text(el, name):
         if _local(child.tag) == name:
             return child.text or ''
     return ''
+
+
+_MAX_PAGES = 100
+
+
+def _next_rrset_query(root):
+    name = _child_text(root, 'NextRecordName')
+    rtype = _child_text(root, 'NextRecordType')
+    if not name or not rtype:
+        return None
+    query = {'name': name, 'type': rtype}
+    identifier = _child_text(root, 'NextRecordIdentifier')
+    if identifier:
+        query['identifier'] = identifier
+    return query
 
 
 class Route53Provider(DNSProvider):
@@ -99,6 +117,22 @@ class Route53Provider(DNSProvider):
         except ET.ParseError:
             raise ProviderError('invalid XML response from Route53') from None
 
+    async def _get_all(self, path, next_query):
+        """Every page of a list response. Route 53 returns 100 items per call and sets IsTruncated; next_query turns the response into the query for the next page."""
+        roots = []
+        query = None
+        for _ in range(_MAX_PAGES):
+            root = await self._request('GET', path, query)
+            if root is None:
+                return roots
+            roots.append(root)
+            if _child_text(root, 'IsTruncated').lower() != 'true':
+                return roots
+            query = next_query(root)
+            if not query:
+                return roots
+        raise ProviderError('Route53 request failed: too many pages')
+
     async def validate_credentials(self) -> bool:
         try:
             await self._request('GET', '/2013-04-01/hostedzone')
@@ -107,9 +141,9 @@ class Route53Provider(DNSProvider):
         return True
 
     async def list_zones(self) -> list[Zone]:
-        root = await self._request('GET', '/2013-04-01/hostedzone')
+        roots = await self._get_all('/2013-04-01/hostedzone', lambda root: {'marker': _child_text(root, 'NextMarker')} if _child_text(root, 'NextMarker') else None)
         zones = []
-        if root is not None:
+        for root in roots:
             for el in root.iter():
                 if _local(el.tag) != 'HostedZone':
                     continue
@@ -120,14 +154,11 @@ class Route53Provider(DNSProvider):
         return zones
 
     async def list_records(self, zone_id) -> list[DNSRecord]:
-        root = await self._request('GET', '/2013-04-01/hostedzone/' + str(zone_id) + '/rrset')
+        roots = await self._get_all('/2013-04-01/hostedzone/' + str(zone_id) + '/rrset', _next_rrset_query)
+        rrsets = [el for root in roots for el in root.iter() if _local(el.tag) == 'ResourceRecordSet']
         out = []
-        if root is None:
-            return out
         owned = set()
-        for el in root.iter():
-            if _local(el.tag) != 'ResourceRecordSet':
-                continue
+        for el in rrsets:
             name = _child_text(el, 'Name').rstrip('.')
             if _child_text(el, 'Type') != 'TXT' or not name.startswith('_gatehouse.'):
                 continue
@@ -139,9 +170,7 @@ class Route53Provider(DNSProvider):
                     content = content[1:-1]
                 if OWNER_MARKER in content:
                     owned.add(name[len('_gatehouse.'):])
-        for el in root.iter():
-            if _local(el.tag) != 'ResourceRecordSet':
-                continue
+        for el in rrsets:
             name = _child_text(el, 'Name').rstrip('.')
             rtype = _child_text(el, 'Type')
             try:
