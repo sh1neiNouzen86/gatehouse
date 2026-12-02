@@ -98,6 +98,50 @@ class DeploymentOptions(Base):
     tunnel_service: Mapped[str] = mapped_column(String, nullable=False, default='')
 
 
+class OwnerAccount(Base):
+    """The owner's username and password for the web UI. At most one row."""
+
+    __tablename__ = 'owner_account'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    username: Mapped[str] = mapped_column(String, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
+
+
+class UiSession(Base):
+    """A signed-in browser. Only a digest of its token is kept."""
+
+    __tablename__ = 'ui_sessions'
+    token_hash: Mapped[str] = mapped_column(String, primary_key=True)
+    method: Mapped[str] = mapped_column(String, nullable=False)  # "password" or "oauth"
+    identity_id: Mapped[str] = mapped_column(String, nullable=False, default='')
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class OAuthProvider(Base):
+    __tablename__ = 'oauth_providers'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    kind: Mapped[str] = mapped_column(String, nullable=False)  # "github" or "oidc"
+    label: Mapped[str] = mapped_column(String, nullable=False)
+    issuer: Mapped[str] = mapped_column(String, nullable=False, default='')
+    client_id: Mapped[str] = mapped_column(String, nullable=False)
+    client_secret_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
+
+
+class OAuthIdentity(Base):
+    """A provider account the owner linked. No other account can sign in through OAuth."""
+
+    __tablename__ = 'oauth_identities'
+    __table_args__ = (UniqueConstraint('provider_id', 'subject'),)
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    provider_id: Mapped[str] = mapped_column(String, ForeignKey('oauth_providers.id'), nullable=False)
+    subject: Mapped[str] = mapped_column(String, nullable=False)
+    display: Mapped[str] = mapped_column(String, nullable=False, default='')
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
+
+
 class AuditEvent(Base):
     __tablename__ = 'audit_events'
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)

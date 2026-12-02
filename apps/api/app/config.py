@@ -68,6 +68,10 @@ class Settings(BaseSettings):
     gatehouse_tunnel_target: str = ''
     # Secret in Gatehouse's own namespace that holds the basic-auth users line.
     gatehouse_basic_auth_secret: str = 'gatehouse-public-auth'
+    # Where the browser reaches Gatehouse; OAuth providers send the user back here.
+    gatehouse_public_url: str = 'http://127.0.0.1:8787'
+    # How long a password or OAuth sign-in lasts.
+    gatehouse_session_hours: float = 12.0
 
     @model_validator(mode='after')
     def _fill_defaults(self):

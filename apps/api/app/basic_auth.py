@@ -56,7 +56,7 @@ def _write_line(line):
         os.close(fd)
 
 
-def set_credentials(username, password):
+def hash_credentials(username, password):
     if not isinstance(username, str) or not _USERNAME_RE.fullmatch(username):
         raise ValueError('invalid username')
     if not isinstance(password, str):
@@ -66,7 +66,11 @@ def set_credentials(username, password):
         raise ValueError('password must be 12 to 72 bytes')
     if any(ord(char) < 32 or ord(char) == 127 for char in password):
         raise ValueError('password must not contain control characters')
-    hashed = bcrypt.hashpw(encoded, bcrypt.gensalt(rounds=12)).decode('ascii')
+    return bcrypt.hashpw(encoded, bcrypt.gensalt(rounds=12)).decode('ascii')
+
+
+def set_credentials(username, password):
+    hashed = hash_credentials(username, password)
     line = username + ':' + hashed
     from app import publish_k8s
     if publish_k8s.enabled():

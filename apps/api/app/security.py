@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import logging
 import secrets
+from dataclasses import dataclass
 
-from fastapi import Header, HTTPException
+from fastapi import Depends, Header, HTTPException
 
+from app import accounts
 from app.config import get_settings
+from app.db import get_db
 
 
 def _check_token(authorization: str | None, expected: str):
@@ -17,10 +20,33 @@ def _check_token(authorization: str | None, expected: str):
         raise HTTPException(status_code=401, detail='invalid token')
 
 
-def require_api_token(authorization: str | None = Header(default=None)):
+@dataclass
+class Principal:
+    via: str
+    session: str = ''
+
+
+def principal_from(authorization: str | None, db):
+    if not authorization or not authorization.startswith('Bearer '):
+        return None
+    token = authorization[7:].strip()
     settings = get_settings()
-    _check_token(authorization, settings.gatehouse_api_token)
-    return 'api'
+    expected = settings.gatehouse_api_token
+    if expected and secrets.compare_digest(token.encode('utf-8'), expected.encode('utf-8')):
+        return Principal('api_token')
+    row = accounts.find_session(db, token)
+    if row is None:
+        return None
+    return Principal(row.method, row.token_hash)
+
+
+def require_user(authorization: str | None = Header(default=None), db=Depends(get_db)):
+    if not authorization or not authorization.startswith('Bearer '):
+        raise HTTPException(status_code=401, detail='missing bearer token')
+    principal = principal_from(authorization, db)
+    if principal is None:
+        raise HTTPException(status_code=401, detail='invalid token')
+    return principal
 
 
 def require_agent_token(authorization: str | None = Header(default=None)):
@@ -45,6 +71,9 @@ def credential_hint(credential: str) -> str:
 
 class RedactingFilter(logging.Filter):
     def filter(self, record):
+        if isinstance(record.args, tuple) and len(record.args) == 5 and isinstance(record.args[2], str) and '/auth/oauth/callback' in record.args[2]:
+            record.args = record.args[:2] + (record.args[2].split('?')[0],) + record.args[3:]
+            return True
         try:
             msg = record.getMessage()
         except Exception:

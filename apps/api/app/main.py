@@ -9,10 +9,10 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app.api import agent, audit, deployments, dns, dns_zones, integrations, metrics_route, monitor, nodes, overview, public_auth, readiness, services
+from app.api import agent, audit, auth, deployments, dns, dns_zones, integrations, metrics_route, monitor, nodes, overview, public_auth, readiness, services
 from app.config import get_settings
 from app.db import init_db
-from app.security import install_logging_filter, require_api_token
+from app.security import install_logging_filter, require_user
 from app.tracing import RequestMetricsMiddleware
 from app.web_static import mount_web
 from app.workers.health import run_health_loop
@@ -26,6 +26,10 @@ from app.workers.traefik_log import run_traefik_log_loop
 def _code(status):
     if status == 401:
         return 'unauthorized'
+    if status == 403:
+        return 'forbidden'
+    if status == 429:
+        return 'rate_limited'
     if status == 404:
         return 'not_found'
     if status == 409:
@@ -60,7 +64,7 @@ async def lifespan(app):
 
 def create_app() -> FastAPI:
     install_logging_filter()
-    # The interactive docs and the OpenAPI schema are not served: every route except /health and /version needs the token, and the contract is docs/API.md.
+    # The interactive docs and the OpenAPI schema are not served: every route except /health, /version and signing in needs a token, and the contract is docs/API.md.
     app = FastAPI(title='gatehouse', version='0.1.0', lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(RequestMetricsMiddleware)
 
@@ -86,7 +90,9 @@ def create_app() -> FastAPI:
     def version():
         return {'name': 'gatehouse', 'version': '0.1.0'}
 
-    api_auth = [Depends(require_api_token)]
+    app.include_router(auth.router, prefix='/api/v1')  # signing in
+    api_auth = [Depends(require_user)]
+    app.include_router(auth.private, prefix='/api/v1', dependencies=api_auth)
     app.include_router(overview.router, prefix='/api/v1', dependencies=api_auth)
     app.include_router(nodes.router, prefix='/api/v1', dependencies=api_auth)
     app.include_router(services.router, prefix='/api/v1', dependencies=api_auth)

@@ -45,6 +45,22 @@ def test_auth_is_required_and_health_is_open(client):
     assert anonymous.get("/api/v1/overview").status_code == 401
     assert anonymous.get("/api/v1/overview", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get("/api/v1/overview").status_code == 200
+    # Username and password: set with the API token, then a session token works and ends on sign-out.
+    assert anonymous.get("/api/v1/auth/state").json()["account"] is False
+    assert anonymous.post("/api/v1/auth/account", json={"username": "owner", "password": "x" * 12}).status_code == 401
+    assert client.post("/api/v1/auth/account", json={"username": "owner", "password": "correct horse battery"}).status_code == 200
+    assert anonymous.post("/api/v1/auth/login", json={"username": "owner", "password": "wrong password!"}).status_code == 401
+    session = anonymous.post("/api/v1/auth/login", json={"username": "owner", "password": "correct horse battery"}).json()["token"]
+    as_owner = {"Authorization": f"Bearer {session}"}
+    assert anonymous.get("/api/v1/overview", headers=as_owner).status_code == 200
+    assert anonymous.post("/api/v1/auth/account", headers=as_owner, json={"username": "owner", "password": "another long one", "current_password": "nope"}).status_code == 403
+    # OAuth: the client secret never comes back; a callback with an unknown state goes nowhere.
+    added = client.post("/api/v1/auth/providers", json={"kind": "github", "label": "GitHub", "client_id": "cid", "client_secret": "canary-secret-value"})
+    assert added.status_code == 201 and "canary-secret-value" not in client.get("/api/v1/auth/me").text
+    back = anonymous.get("/api/v1/auth/oauth/callback?state=nope&code=abc", follow_redirects=False)
+    assert back.status_code == 303 and back.headers["location"] == "/#oauth_error=expired"
+    assert anonymous.post("/api/v1/auth/logout", headers=as_owner).json() == {"signed_out": True}
+    assert anonymous.get("/api/v1/overview", headers=as_owner).status_code == 401
 
 
 def test_new_services_are_private_and_sensitive_ones_are_never_published_publicly(client):
