@@ -24,7 +24,7 @@ What it does:
 - Hardening: non-root, read-only root filesystem, all capabilities dropped, RuntimeDefault seccomp, one replica with `Recreate`
   (SQLite on a single hostPath folder).
 
-Not covered: ingress (the pod is not published through Traefik, and no Traefik reads the files Gatehouse writes), a NetworkPolicy for the
+Not covered: publishing Gatehouse itself, a NetworkPolicy for the
 Gatehouse pod itself, a Prometheus/Grafana deployment, backups of the data folder.
 
 ## Before approving a deployment
@@ -34,15 +34,22 @@ address and is deployment configuration, not source, so it is set on the cluster
 
     kubectl -n gatehouse set env deployment/gatehouse GATEHOUSE_PROXY_ADDRESS=<proxy host tailscale address>
 
-## Publishing a public route (off by default)
+## Publishing routes
 
-Needs an internet-facing Traefik entrypoint that already exists in the cluster. Gatehouse only adds objects in namespace `gatehouse` (Role `gatehouse-publish`):
+Gatehouse only adds objects in namespace `gatehouse` (Role `gatehouse-publish`); the cluster's own Traefik picks them up. The cases are in `docs/architecture/PUBLISHING.md`. A public route needs an internet-facing entry point that already exists:
 
     kubectl -n gatehouse set env deployment/gatehouse GATEHOUSE_PUBLIC_ENTRYPOINT=<entrypoint> GATEHOUSE_PUBLIC_CERT_RESOLVER=<resolver>
 
-An app that listens only on the Windows host's loopback is reachable from pods through Rancher's host gateway address; add that address to `GATEHOUSE_PROBE_ALLOW` so it can be monitored. The sign-in for `public_auth` routes is set in the UI and kept as a hash in Secret `gatehouse-public-auth`.
+| Optional | When |
+|---|---|
+| `GATEHOUSE_TCP_ENTRYPOINT` | public raw TCP |
+| `GATEHOUSE_PRIVATE_TLS_OPTION=own` | the proxy's default TLS option demands a client certificate |
+| `GATEHOUSE_TUNNEL_ORIGIN`, `GATEHOUSE_MANAGE_CLOUDFLARE=1` | Gatehouse adds tunnel hostnames and changes zone settings (needs live DNS) |
+| `deploy.ps1 -CertTokenSecret <namespace>/<name>` | Gatehouse may hand the proxy its DNS token. Creates that Secret empty if missing, never overwrites it, grants patch on it alone and sets `GATEHOUSE_CERT_TOKEN_SECRET`. This is the one thing the script does outside namespace `gatehouse`. The key is `GATEHOUSE_CERT_TOKEN_KEY` (default `token`) |
 
-What has to exist outside Gatehouse, and is the owner's to do: the router forwarding to the entrypoint, a certificate resolver that can issue for the hostname, any zone settings the entrypoint depends on, and real DNS (`GATEHOUSE_LIVE_DNS=1` plus a provider token typed into the DNS page).
+An app that listens only on the Windows host's loopback is reachable from pods through Rancher's host gateway address; add that address to `GATEHOUSE_PROBE_ALLOW` so it can be checked. The sign-in for `public_auth` routes is set in the UI and kept as a hash in Secret `gatehouse-public-auth`.
+
+Outside Gatehouse, and the owner's to do: router forwarding, firewall, a certificate resolver that can issue for the hostname, and real DNS (`GATEHOUSE_LIVE_DNS=1` plus a provider token typed into the DNS page).
 
 ## Verified on the production host (2026-12-02)
 
