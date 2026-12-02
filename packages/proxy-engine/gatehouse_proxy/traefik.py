@@ -109,7 +109,11 @@ def build_dynamic_config(routes):
             router['middlewares'] = mids
         routers[name] = router
         services[name] = {'loadBalancer': {'servers': [{'url': route.backend_url}]}}
-    return {'http': {'routers': routers, 'services': services, 'middlewares': middlewares}}
+    http = {'routers': routers, 'services': services}
+    if middlewares:
+        # Traefik rejects an empty section and then loads none of the files in the directory.
+        http['middlewares'] = middlewares
+    return {'http': http}
 
 
 def render_yaml(config):

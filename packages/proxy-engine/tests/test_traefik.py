@@ -14,6 +14,8 @@ def test_two_routes_build_validate_and_duplicate():
     assert cfg['http']['middlewares']['gh-private-only'] == {'ipAllowList': {'sourceRange': ['100.64.0.0/10']}}
     assert cfg['http']['routers']['gh-b']['middlewares'] == ['gh-auth']
     assert cfg['http']['routers']['gh-b']['entryPoints'] == ['web']
+    # Traefik refuses a file with an empty section, so a route without middleware must not write one.
+    assert 'middlewares' not in build_dynamic_config([RouteSpec(id='p', hostname='p.example.com', backend_url='http://100.95.1.4:80', access='public')])['http']
     conflicts = detect_conflicts(routes + [RouteSpec(id='c', hostname='a.example.com', backend_url='http://100.95.1.3:8888')])
     assert any(c.kind == 'duplicate_hostname' and c.hostname == 'a.example.com' and set(c.route_ids) == {'a', 'c'} for c in conflicts)
 
