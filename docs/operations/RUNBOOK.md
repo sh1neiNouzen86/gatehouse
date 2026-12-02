@@ -12,6 +12,21 @@
 - The Monitor page shows per-service uptime, latency and traces. `GET /metrics` (bearer token) feeds Prometheus.
 - A service that shows Down: open it in Monitor, pick the newest probe trace and read the `error` attribute (`connection refused`, `timeout`, `tls error`).
 
+## Sign-in
+
+- First time there is no password account: sign in with the API token once, then create a username and password in Settings.
+- Sign-in is kept for this browser tab only. Sessions start with ghs_, last GATEHOUSE_SESSION_HOURS (default 12), are stored only as a SHA-256 digest, at most 50 at a time.
+- Username is 1-64 chars, letters digits . _ - ; password is 12-72 bytes, stored only as a hash. Saving a password ends every other session; the current password is required unless signed in with the API token.
+- Password guesses are limited to 10 per 15 minutes for the whole server, then 429; the API token always works.
+- OAuth (GitHub or OpenID Connect, PKCE S256): add a provider in Settings, at most 10, using the callback address shown there. Link your provider account while signed in; only a linked identity can sign in. The callback ticket is single-use, valid 120 s, and only the tab that started the flow can finish it.
+- Removing a provider or identity ends the sessions it opened. Sign out ends the current session; the API token cannot be signed out.
+- Every /api/v1/* request needs Authorization Bearer, except the sign-in routes; /health and /version are open. Agent routes use GATEHOUSE_AGENT_TOKEN instead.
+
+1. Lost password: sign in with the API token, open Settings, set a new password. No current password is asked when signed in with the token.
+2. OAuth callback: set GATEHOUSE_PUBLIC_URL to the address people open Gatehouse at, otherwise the callback points at http://127.0.0.1:8787.
+3. GitHub OAuth app: GitHub Settings > Developer settings > OAuth Apps > New OAuth App, set Authorization callback URL to the callback shown in Gatehouse Settings, then paste the client ID and secret in Gatehouse Settings and choose Link my account.
+4. After a 429: wait 15 minutes or sign in with the API token.
+
 ## Emergency: close every public route
 
 `POST /api/v1/emergency/disable-public` (the Deployments page has a button). It disables all public deployments and writes an audit event. Check Audit for `emergency.disable_public`.

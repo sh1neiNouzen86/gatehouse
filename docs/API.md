@@ -4,7 +4,23 @@ Single source of truth shared by `apps/api` (implements it) and `apps/web` (cons
 Base URL in dev: `http://127.0.0.1:8787`. The web dev server proxies `/api` to it and adds the auth header.
 
 ## Auth
-- Every `/api/v1/*` request needs `Authorization: Bearer <GATEHOUSE_API_TOKEN>` (env var, must be set; no default).
+- Every `/api/v1/*` request needs `Authorization: Bearer <token>`, where the token is `GATEHOUSE_API_TOKEN` (env var, must be set; no default) or a session token from signing in below. The sign-in routes themselves need none.
+- Sessions start with `ghs_`, last `GATEHOUSE_SESSION_HOURS` (default 12), are stored only as a SHA-256 digest, at most 50 at a time. Saving the password ends every other session; removing a provider or identity ends the sessions it opened.
+- Password guesses (sign-in and the current-password check) are limited to 10 per 15 minutes for the whole server; then 429 until the window passes. The API token always works.
+- OAuth is the authorization-code flow with PKCE (S256), for GitHub or an OpenID Connect issuer (discovery must name the same issuer; the ID token's `iss`, `aud`, `nonce`, `sub` and `exp` are checked; it is taken straight from the token endpoint over TLS, so its signature is not checked). Only an identity the owner linked while signed in can sign in. The callback sends the browser to `/#oauth=<ticket>`, a single-use ticket valid 120 s that only the tab that started the flow can redeem. The callback address is `GATEHOUSE_PUBLIC_URL` + `/api/v1/auth/oauth/callback`; its query string is cut from the access log. Client secrets are stored encrypted and never returned.
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/api/v1/auth/state` | no sign-in | `{account:bool, providers:[{id,kind,label}] (only those with a linked identity), redirect_uri}` |
+| POST | `/api/v1/auth/login` | no sign-in. `{username, password}`; 401 wrong, 429 too many attempts | `{token, expires_at}` |
+| POST | `/api/v1/auth/oauth/{provider_id}/start` | no sign-in for `login`, signed in for `link`. `{browser_key (32-128 of [A-Za-z0-9_-]), purpose:"login"\|"link"}`; 404 unknown, 409 no linked identity, 502 provider unreachable | `{url}` |
+| GET | `/api/v1/auth/oauth/callback` | `state, code, error` from the provider | 303 to `/#oauth=<ticket>` or `/#oauth_error=expired\|refused\|provider` |
+| POST | `/api/v1/auth/oauth/finish` | `{ticket, browser_key}`; 401 expired or other tab; 403 account not linked | login `{token, expires_at}`, link `{linked}` |
+| GET | `/api/v1/auth/me` | | `{via:"api_token"\|"password"\|"oauth", username, providers:[{id,kind,label,issuer,client_id}], identities:[{id,provider_id,display}], redirect_uri}` |
+| POST | `/api/v1/auth/account` | `{username, password (12-72 bytes), current_password}`; the current password is required unless signed in with the API token (403 wrong, 429) | `{username}` |
+| POST | `/api/v1/auth/logout` | ends the current session (the API token cannot be signed out) | `{signed_out}` |
+| POST | `/api/v1/auth/providers` | `{kind:"github"\|"oidc", label, issuer (oidc only: https, or http on localhost), client_id, client_secret}`; at most 10 | 201 `{id,kind,label,issuer,client_id}` |
+| DELETE | `/api/v1/auth/providers/{id}` and `/api/v1/auth/identities/{id}` | | `{deleted:true}` |
 - `/api/v1/agent/*` uses `Authorization: Bearer <GATEHOUSE_AGENT_TOKEN>` instead.
 - `GET /health` and `GET /version` are open. Nothing else is: the interactive docs and the OpenAPI schema are not served (`/docs`, `/redoc`, `/openapi.json` return 404); this file is the contract.
 - Errors are `{"error": {"code": "<snake_case>", "message": "<text>"}}` with a 4xx/5xx status.
@@ -89,7 +105,7 @@ Python import roots are listed in `pyproject.toml` (`pythonpath`). Shared types:
 - Providers never log or return credentials. Records created by Gatehouse carry `OWNER_MARKER` in the comment (or in a TXT companion where the provider has no comments), and only owned records may be updated or deleted.
 
 ## Settings (environment)
-`GATEHOUSE_API_TOKEN` (required), `GATEHOUSE_AGENT_TOKEN`, `GATEHOUSE_SECRET_KEY`, `GATEHOUSE_DATA_DIR`, `GATEHOUSE_DATABASE_URL`, `GATEHOUSE_TRAEFIK_DYNAMIC_DIR`, `GATEHOUSE_TRAEFIK_ACCESS_LOG` (Traefik JSON access log path; empty disables traffic ingestion), `GATEHOUSE_LIVE_DNS` (default 0), `GATEHOUSE_PROXY_ADDRESS` (what DNS records point at, the proxy host's Tailscale IP for private routes), `GATEHOUSE_PUBLIC_ENTRYPOINT` and `GATEHOUSE_PUBLIC_CERT_RESOLVER` (an existing internet-facing Traefik entrypoint and certificate resolver in the cluster; empty entrypoint turns the Kubernetes publisher off), `GATEHOUSE_PUBLIC_ADDRESS` (address for direct public records, empty detects it), `GATEHOUSE_TUNNEL_TARGET` (CNAME target for tunnel hostnames), `GATEHOUSE_BASIC_AUTH_SECRET`, `GATEHOUSE_WEB_DIR` (built web app; when set the API serves the UI itself), `GATEHOUSE_HEALTH_INTERVAL` (seconds between service health and node-heartbeat checks, 0 turns them off), `GATEHOUSE_CLOUDFLARED_CONFIG` (path to a cloudflared `config.yml`, read-only).
+`GATEHOUSE_API_TOKEN` (required), `GATEHOUSE_PUBLIC_URL` (the address people open Gatehouse at; OAuth callbacks go there), `GATEHOUSE_SESSION_HOURS` (default 12), `GATEHOUSE_AGENT_TOKEN`, `GATEHOUSE_SECRET_KEY`, `GATEHOUSE_DATA_DIR`, `GATEHOUSE_DATABASE_URL`, `GATEHOUSE_TRAEFIK_DYNAMIC_DIR`, `GATEHOUSE_TRAEFIK_ACCESS_LOG` (Traefik JSON access log path; empty disables traffic ingestion), `GATEHOUSE_LIVE_DNS` (default 0), `GATEHOUSE_PROXY_ADDRESS` (what DNS records point at, the proxy host's Tailscale IP for private routes), `GATEHOUSE_PUBLIC_ENTRYPOINT` and `GATEHOUSE_PUBLIC_CERT_RESOLVER` (an existing internet-facing Traefik entrypoint and certificate resolver in the cluster; empty entrypoint turns the Kubernetes publisher off), `GATEHOUSE_PUBLIC_ADDRESS` (address for direct public records, empty detects it), `GATEHOUSE_TUNNEL_TARGET` (CNAME target for tunnel hostnames), `GATEHOUSE_BASIC_AUTH_SECRET`, `GATEHOUSE_WEB_DIR` (built web app; when set the API serves the UI itself), `GATEHOUSE_HEALTH_INTERVAL` (seconds between service health and node-heartbeat checks, 0 turns them off), `GATEHOUSE_CLOUDFLARED_CONFIG` (path to a cloudflared `config.yml`, read-only).
 
 ## Monitoring (self-built, Prometheus-compatible)
 

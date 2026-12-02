@@ -12,7 +12,7 @@ uv sync --python 3.13
 scripts/dev.sh        # API on 127.0.0.1:8787, web UI on 127.0.0.1:5173
 ```
 
-`scripts/dev.sh` creates `.env` with random tokens on first run. The dev web server forwards the API token itself. When the API serves the UI (any install except dev), the UI asks for the token on first use and keeps it for that browser tab only.
+`scripts/dev.sh` creates `.env` with random tokens on first run. The dev web server forwards the API token itself. When the API serves the UI (any install except dev), the UI asks you to sign in and keeps the sign-in for that browser tab only. The first time, sign in with the API token, then set a username and password (and optionally a GitHub or OpenID Connect sign-in) in Settings.
 
 ## Safety model
 
@@ -44,6 +44,8 @@ Set in `.env` or the environment (see `.env.example`):
 | Variable | Default | Purpose |
 |---|---|---|
 | `GATEHOUSE_API_TOKEN` | required | Bearer token for the API |
+| `GATEHOUSE_PUBLIC_URL` | `http://127.0.0.1:8787` | Address Gatehouse is opened at; OAuth callbacks go there |
+| `GATEHOUSE_SESSION_HOURS` | `12` | How long a password or OAuth sign-in lasts |
 | `GATEHOUSE_AGENT_TOKEN` | empty | Token node agents use to report in |
 | `GATEHOUSE_SECRET_KEY` | generated in the data dir | Fernet key that encrypts DNS credentials |
 | `GATEHOUSE_DATA_DIR` | `./data` | Database, key and generated Traefik files |

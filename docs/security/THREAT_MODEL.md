@@ -63,3 +63,15 @@ Written from the code and from checks run during the build, last revised 2026-12
 - Namecheap writes are disabled; no adapter has ever talked to a real provider; Route 53 signing matched one published AWS example and has never signed a real request.
 - Agents talk to the API over plain HTTP by default (`http://127.0.0.1:8787`); across machines they should use the tailnet or HTTPS.
 - The Windows service runs as LocalSystem and was never run on Windows. Docker Compose, the Prometheus/Grafana profile and the systemd unit were never started.
+
+## UI sign-in
+
+- The API token is a long-lived env token; sign-in instead issues a session token starting with ghs_.
+- Sessions are stored only as a SHA-256 digest, last GATEHOUSE_SESSION_HOURS (default 12), at most 50 at a time. They are not bound to an IP address, and there is no second factor.
+- Passwords are stored as bcrypt hashes, never in plain text.
+- Password guesses are limited to 10 per 15 minutes for the whole server; anyone can block password sign-in for 15 minutes, but the API token still works.
+- OAuth uses the authorization-code flow with PKCE (S256); the callback issues a single-use ticket valid 120 s that only the tab that started the flow can redeem.
+- The ID token signature is not checked because it comes straight from the token endpoint over TLS; its iss, aud, nonce, sub and exp are checked.
+- OAuth client secrets are stored encrypted and never returned.
+- The OAuth callback query string is cut from the access log.
+- Known limit: starting an OAuth sign-in needs no sign-in, and at most 200 flows are pending at once (oldest dropped first), so a flood of start requests can make a real OAuth sign-in fail; password and API-token sign-in are unaffected.
