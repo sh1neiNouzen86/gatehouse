@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
@@ -33,24 +34,59 @@ def _allow() -> list[str]:
         if network.version == 4 and network.prefixlen >= 8 and not network.overlaps(ipaddress.ip_network('169.254.0.0/16')):
             extra.append(str(network))
     return ALLOW + extra
+
+
 MAX_SERVICES_PER_PASS = 200
+MAX_CONCURRENT_PROBES = 16
+
+
+@dataclass(frozen=True)
+class _Snapshot:
+    id: str
+    protocol: str
+    address: str
+    port: int
+
+
+async def _probe_one(snapshot: _Snapshot, allow: list[str], semaphore: asyncio.Semaphore):
+    async with semaphore:
+        return await asyncio.to_thread(probe_with_timing, f'{snapshot.protocol}://{snapshot.address}:{snapshot.port}/', allow)
 
 
 async def _check_once() -> None:
     db = Session(bind=get_engine())
     try:
-        services = (
-            db.query(Service)
-            .filter(Service.archived.is_(False), Service.protocol.in_(['http', 'https', 'tcp']))
-            .limit(MAX_SERVICES_PER_PASS)
-            .all()
-        )
-        for service in services:
-            try:
-                url = f'{service.protocol}://{service.address}:{service.port}/'
-                result = await asyncio.to_thread(probe_with_timing, url, _allow())
-                if not result.allowed:
+        snapshots = [
+            _Snapshot(id=service.id, protocol=service.protocol, address=service.address, port=service.port)
+            for service in (
+                db.query(Service)
+                .filter(Service.archived.is_(False), Service.protocol.in_(['http', 'https', 'tcp']))
+                .limit(MAX_SERVICES_PER_PASS)
+                .all()
+            )
+        ]
+    finally:
+        db.close()
+    if not snapshots:
+        return
+    allow = _allow()
+    semaphore = asyncio.Semaphore(MAX_CONCURRENT_PROBES)
+    results = await asyncio.gather(*(_probe_one(snapshot, allow, semaphore) for snapshot in snapshots), return_exceptions=True)
+    db = Session(bind=get_engine())
+    try:
+        for snapshot, result in zip(snapshots, results):
+            if isinstance(result, BaseException):
+                if isinstance(result, Exception):
+                    logger.error('health check failed for service %s', snapshot.id, exc_info=result)
                     continue
+                raise result
+            if not result.allowed:
+                continue
+            try:
+                service = db.query(Service).filter(Service.id == snapshot.id, Service.archived.is_(False)).first()
+                if service is None:
+                    continue
+                url = f'{snapshot.protocol}://{snapshot.address}:{snapshot.port}/'
                 at = datetime.now(timezone.utc)
                 db.add(ProbeSample(service_id=service.id, at=at, up=result.up, status_code=result.status_code, total_ms=result.total_ms, connect_ms=result.connect_ms, tls_ms=result.tls_ms, ttfb_ms=result.ttfb_ms, error=result.error))
                 trace_id = new_id()
@@ -72,7 +108,7 @@ async def _check_once() -> None:
                     audit.record(db, 'system', 'service.health_changed', 'service', service.id, {'old': old_health, 'new': new_health, 'name': service.name})
                 db.commit()
             except Exception:
-                logger.exception('health check failed for service %s', service.id)
+                logger.exception('health check failed for service %s', snapshot.id)
                 db.rollback()
     finally:
         db.close()
