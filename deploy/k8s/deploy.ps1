@@ -1,9 +1,12 @@
 # Build the Gatehouse image on this machine and deploy it to Kubernetes (Rancher Desktop / k3s with the Docker engine).
 # Usage (PowerShell): deploy\k8s\deploy.ps1 [-Context rancher-desktop] [-DataDir D:\services\gatehouse\data] [-Pull] [-SkipBuild] [-DryRun]
+#                     [-CertTokenSecret namespace/name]
 # Changes only: a local image "gatehouse:local", and in the "gatehouse" namespace the objects in gatehouse.yaml plus the
 # cluster-wide read-only ClusterRole/Binding that lists Services, the namespaced publish Role, and the data folder (default D:\services\gatehouse\data,
 # mounted into the pod as /mnt/d/services/gatehouse/data like the other services on this host). It creates the Secret
-# "gatehouse-env" once (random tokens, never printed) and never touches any other namespace.
+# "gatehouse-env" once (random tokens, never printed). It touches no other namespace unless -CertTokenSecret is given:
+# then it creates that Secret empty if missing (never overwrites one) and lets Gatehouse patch it, and only it, so the
+# certificate token can be stored from the UI.
 [CmdletBinding()]
 param(
     [string]$Context = 'rancher-desktop',
@@ -12,11 +15,13 @@ param(
     [switch]$Pull,       # git pull --ff-only in the source checkout first
     [switch]$SkipBuild,
     [switch]$DryRun,
+    [string]$CertTokenSecret = '',   # namespace/name of the Secret the cluster proxy reads its DNS token from
     [string]$SourceDir = ''
 )
 $ErrorActionPreference = 'Stop'
 # $PSScriptRoot is empty inside a param() default on Windows PowerShell 5.1 with [CmdletBinding()], so resolve it here.
 if (-not $SourceDir) { $SourceDir = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path }
+if ($CertTokenSecret -and $CertTokenSecret -notmatch '^[a-z0-9-]+/[a-z0-9.-]+$') { throw 'CertTokenSecret must be namespace/name' }
 function Invoke-Native {
     param([Parameter(Mandatory = $true)][string]$FilePath, [string[]]$Arguments = @())
     $previous = $ErrorActionPreference
@@ -89,6 +94,41 @@ $manifestText | & kubectl --context $Context apply -f - 2>&1 | ForEach-Object { 
 $applyRc = $LASTEXITCODE
 $ErrorActionPreference = 'Stop'
 if ($applyRc -ne 0) { throw 'kubectl apply failed' }
+if ($CertTokenSecret) {
+    $tokenNs, $tokenName = $CertTokenSecret.Split('/', 2)
+    $ErrorActionPreference = 'Continue'
+    $null = & kubectl --context $Context -n $tokenNs get secret $tokenName -o name 2>$null
+    $tokenMissing = ($LASTEXITCODE -ne 0)
+    $ErrorActionPreference = 'Stop'
+    if ($tokenMissing) {
+        $rc = Invoke-Native 'kubectl' @('--context', $Context, '-n', $tokenNs, 'create', 'secret', 'generic', $tokenName)
+        if ($rc -ne 0) { throw 'could not create the certificate token secret' }
+    }
+    $grant = @"
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: gatehouse-cert-token, namespace: $tokenNs }
+rules:
+  - apiGroups: ['']
+    resources: ['secrets']
+    resourceNames: ['$tokenName']
+    verbs: ['patch']
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: gatehouse-cert-token, namespace: $tokenNs }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: gatehouse-cert-token }
+subjects:
+  - { kind: ServiceAccount, name: gatehouse, namespace: gatehouse }
+"@
+    $ErrorActionPreference = 'Continue'
+    $grant | & kubectl --context $Context apply -f - 2>&1 | ForEach-Object { Write-Host ('' + $_) }
+    $grantRc = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($grantRc -ne 0) { throw 'could not grant the certificate token permission' }
+    $rc = Invoke-Native 'kubectl' @('--context', $Context, '-n', 'gatehouse', 'set', 'env', 'deployment/gatehouse', ('GATEHOUSE_CERT_TOKEN_SECRET=' + $CertTokenSecret))
+    if ($rc -ne 0) { throw 'could not set GATEHOUSE_CERT_TOKEN_SECRET' }
+}
 $rc = Invoke-Native 'kubectl' @('--context', $Context, '-n', 'gatehouse', 'rollout', 'restart', 'deployment/gatehouse')
 $rc = Invoke-Native 'kubectl' @('--context', $Context, '-n', 'gatehouse', 'rollout', 'status', 'deployment/gatehouse', '--timeout=240s')
 if ($rc -ne 0) { throw 'the pod did not become ready: kubectl -n gatehouse describe pod -l app=gatehouse' }

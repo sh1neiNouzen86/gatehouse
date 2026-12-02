@@ -47,7 +47,7 @@ rules:
     resources: ['services', 'endpoints']
     verbs: ['get', 'create', 'patch', 'delete']
   - apiGroups: ['traefik.io']
-    resources: ['ingressroutes', 'middlewares']
+    resources: ['ingressroutes', 'ingressroutetcps', 'middlewares', 'serverstransports', 'tlsoptions']
     verbs: ['get', 'create', 'patch', 'delete']
   - apiGroups: ['']
     resources: ['secrets']

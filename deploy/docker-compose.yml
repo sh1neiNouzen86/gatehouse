@@ -85,8 +85,10 @@ services:
     image: 'traefik:v3'
     command: '--configFile=/etc/traefik/traefik.yml'
     environment:
-      # Certificates for private hostnames (DNS-01). Empty leaves them without a certificate.
+      # Certificates for private and tunnel hostnames (DNS-01). Either set CF_DNS_API_TOKEN, or leave it empty and
+      # point CF_DNS_API_TOKEN_FILE at /data/cf-dns-token, which Gatehouse writes when you store the token in the UI.
       CF_DNS_API_TOKEN: '${CF_DNS_API_TOKEN:-}'
+      CF_DNS_API_TOKEN_FILE: '${CF_DNS_API_TOKEN_FILE:-}'
     depends_on:
       api:
         condition: service_healthy
