@@ -144,6 +144,7 @@ class DeploymentOut(BaseModel):
 class ApproveRequest(BaseModel):
     approved_by: str = Field(min_length=1, max_length=100)
     reviewed: bool = False
+    confirm_hostname: str | None = Field(default=None, max_length=253)
 
 
 class PreviewOut(BaseModel):

@@ -36,6 +36,17 @@ class Settings(BaseSettings):
     gatehouse_probe_allow: str = ''
     # Seconds between Kubernetes service syncs (read-only, in-cluster only). 0 turns it off.
     gatehouse_kubernetes_sync_seconds: float = 0.0
+    # Public publishing (direct ingress). The name of an existing internet-facing Traefik entrypoint in the cluster; empty turns the
+    # Kubernetes publisher off. Gatehouse only adds objects in its own namespace, and only when an approved deployment is applied.
+    gatehouse_public_entrypoint: str = ''
+    # Traefik certificate resolver used for public hostnames.
+    gatehouse_public_cert_resolver: str = ''
+    # Public IPv4 address direct DNS records point at; empty detects it when a record is written.
+    gatehouse_public_address: str = ''
+    # Target of tunnel CNAME records (<tunnel id>.cfargotunnel.com). The tunnel itself is never touched.
+    gatehouse_tunnel_target: str = ''
+    # Secret in Gatehouse's own namespace that holds the basic-auth users line.
+    gatehouse_basic_auth_secret: str = 'gatehouse-public-auth'
 
     @model_validator(mode='after')
     def _fill_defaults(self):

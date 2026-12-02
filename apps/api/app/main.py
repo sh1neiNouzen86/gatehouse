@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app.api import agent, audit, deployments, dns, integrations, metrics_route, monitor, nodes, overview, services
+from app.api import agent, audit, deployments, dns, dns_zones, integrations, metrics_route, monitor, nodes, overview, public_auth, services
 from app.config import get_settings
 from app.db import init_db
 from app.security import install_logging_filter, require_api_token
@@ -18,6 +18,7 @@ from app.web_static import mount_web
 from app.workers.health import run_health_loop
 from app.workers.k8s_sync import run_k8s_sync_loop
 from app.workers.node_watch import run_node_watch_loop
+from app.workers.public_address import run_public_address_loop
 from app.workers.retention import run_retention_loop
 from app.workers.traefik_log import run_traefik_log_loop
 
@@ -45,6 +46,7 @@ async def lifespan(app):
         tasks.append(asyncio.create_task(run_node_watch_loop(stop, interval)))
         tasks.append(asyncio.create_task(run_retention_loop(stop)))
         tasks.append(asyncio.create_task(run_traefik_log_loop(stop)))
+        tasks.append(asyncio.create_task(run_public_address_loop(stop)))
         k8s_interval = get_settings().gatehouse_kubernetes_sync_seconds
         if k8s_interval > 0:
             tasks.append(asyncio.create_task(run_k8s_sync_loop(stop, k8s_interval)))
@@ -92,6 +94,8 @@ def create_app() -> FastAPI:
     app.include_router(deployments.router, prefix='/api/v1', dependencies=api_auth)
     app.include_router(audit.router, prefix='/api/v1', dependencies=api_auth)
     app.include_router(integrations.router, prefix='/api/v1', dependencies=api_auth)
+    app.include_router(dns_zones.router, prefix='/api/v1', dependencies=api_auth)
+    app.include_router(public_auth.router, prefix='/api/v1', dependencies=api_auth)
     app.include_router(monitor.router, prefix='/api/v1', dependencies=api_auth)
     app.include_router(agent.router, prefix='/api/v1')
     app.include_router(metrics_route.router)  # /metrics does its own auth (metrics token or API token)

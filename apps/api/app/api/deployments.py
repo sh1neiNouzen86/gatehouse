@@ -6,8 +6,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app import audit
+from app.config import get_settings
 from app.db import get_db
-from app.deploy import apply_deployment, build_preview, deployment_out, disable_all_public, disable_deployment, rollback_deployment, transition, validate_deployment
+from app.deploy import RouteNotRemoved, apply_deployment, build_preview, deployment_out, disable_all_public, disable_deployment, rollback_deployment, transition, validate_deployment
 from app.models import Deployment, Domain, Service
 from app.schemas import ApproveRequest, DeploymentCreate, DeploymentOut, PreviewOut
 
@@ -23,9 +24,10 @@ def _get_deployment(db, deployment_id):
 
 @router.post('/emergency/disable-public')
 def emergency_disable_public(db: Session = Depends(get_db)):
-    count = disable_all_public(db)
-    audit.record(db, 'api', 'emergency.disable_public', 'deployment', '', {'disabled': count})
-    return {'disabled': count}
+    disabled, failed = disable_all_public(db)
+    result = {'disabled': disabled, 'failed': failed} if failed else {'disabled': disabled}
+    audit.record(db, 'api', 'emergency.disable_public', 'deployment', '', result)
+    return result
 
 
 @router.post('/deployments', response_model=DeploymentOut, status_code=201)
@@ -95,10 +97,12 @@ def approve_deployment(deployment_id: str, payload: ApproveRequest, db: Session 
     service = db.query(Service).filter(Service.id == deployment.service_id).first()
     if service is not None and service.classification == 'unknown' and not payload.reviewed:
         raise HTTPException(status_code=422, detail='reviewed:true required when classification is unknown')
+    if deployment.access != 'private' and payload.confirm_hostname != deployment.hostname:
+        raise HTTPException(status_code=422, detail='confirm_hostname must match hostname for public deployments')
     deployment.state = 'APPROVED'
     db.commit()
     db.refresh(deployment)
-    audit.record(db, payload.approved_by, 'deployment.approve', 'deployment', deployment.id, {'hostname': deployment.hostname})
+    audit.record(db, payload.approved_by, 'deployment.approve', 'deployment', deployment.id, {'hostname': deployment.hostname, 'access': deployment.access})
     return deployment_out(deployment)
 
 
@@ -113,7 +117,7 @@ def apply_deployment_endpoint(deployment_id: str, db: Session = Depends(get_db))
         raise HTTPException(status_code=409, detail=str(exc))
     db.commit()
     result = apply_deployment(db, deployment)
-    audit.record(db, 'api', 'deployment.apply', 'deployment', deployment.id, {'state': result.state, 'dns': 'skipped (dry run)'})
+    audit.record(db, 'api', 'deployment.apply', 'deployment', deployment.id, {'state': result.state, 'dns': 'on' if get_settings().gatehouse_live_dns else 'skipped (dry run)'})
     return deployment_out(result)
 
 
@@ -124,6 +128,8 @@ def rollback_deployment_endpoint(deployment_id: str, db: Session = Depends(get_d
         result = rollback_deployment(db, deployment)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    except RouteNotRemoved as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
     audit.record(db, 'api', 'deployment.rollback', 'deployment', deployment.id, {'state': result.state})
     return deployment_out(result)
 
@@ -135,5 +141,20 @@ def disable_deployment_endpoint(deployment_id: str, db: Session = Depends(get_db
         result = disable_deployment(db, deployment)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    except RouteNotRemoved as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
     audit.record(db, 'api', 'deployment.disable', 'deployment', deployment.id, {'state': result.state})
     return deployment_out(result)
+
+
+@router.post('/deployments/{deployment_id}/cancel', response_model=DeploymentOut)
+def cancel_deployment_endpoint(deployment_id: str, db: Session = Depends(get_db)):
+    deployment = _get_deployment(db, deployment_id)
+    try:
+        transition(deployment, 'CANCELLED')
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    db.commit()
+    db.refresh(deployment)
+    audit.record(db, 'api', 'deployment.cancel', 'deployment', deployment.id, {'hostname': deployment.hostname})
+    return deployment_out(deployment)

@@ -48,6 +48,9 @@ def parse_services(payload: dict, skip_namespaces=SKIP_NAMESPACES) -> list[K8sSe
         namespace = meta.get('namespace') or ''
         name = meta.get('name') or ''
         cluster_ip = spec.get('clusterIP') or ''
+        labels = meta.get('labels') or {}
+        if labels.get('app.kubernetes.io/managed-by') == 'gatehouse':
+            continue
         if not namespace or not name or namespace in skip_namespaces:
             continue
         if cluster_ip in ('', 'None') or spec.get('type') == 'ExternalName':

@@ -86,7 +86,8 @@ def test_emergency_disable_removes_public_routes_and_everything_is_audited(clien
     svc, dom, _ = seed(client)
     dep = deploy(client, svc, dom, "pub", access="public", ingress="direct").json()
     client.post(f"/api/v1/deployments/{dep['id']}/validate")
-    client.post(f"/api/v1/deployments/{dep['id']}/approve", json={"approved_by": "owner"})
+    assert client.post(f"/api/v1/deployments/{dep['id']}/approve", json={"approved_by": "owner"}).status_code == 422  # no hostname typed
+    client.post(f"/api/v1/deployments/{dep['id']}/approve", json={"approved_by": "owner", "confirm_hostname": dep["hostname"]})
     assert client.post(f"/api/v1/deployments/{dep['id']}/apply").json()["state"] == "ACTIVE"
     assert os.listdir(tmp_path / "dynamic")
     assert client.post("/api/v1/emergency/disable-public").json() == {"disabled": 1}
