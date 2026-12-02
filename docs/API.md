@@ -6,8 +6,10 @@ Base URL in dev: `http://127.0.0.1:8787`. The web dev server proxies `/api` to i
 ## Auth
 - Every `/api/v1/*` request needs `Authorization: Bearer <GATEHOUSE_API_TOKEN>` (env var, must be set; no default).
 - `/api/v1/agent/*` uses `Authorization: Bearer <GATEHOUSE_AGENT_TOKEN>` instead.
-- `GET /health` and `GET /version` are open.
+- `GET /health` and `GET /version` are open. Nothing else is: the interactive docs and the OpenAPI schema are not served (`/docs`, `/redoc`, `/openapi.json` return 404); this file is the contract.
 - Errors are `{"error": {"code": "<snake_case>", "message": "<text>"}}` with a 4xx/5xx status.
+- Request bodies are bounded; any violation is `422 validation_error` with the message `validation error` and no field detail. Names and node, service and domain ids: 1 to 253 and 1 to 64 characters; `port` 1 to 65535; `protocol` one of `http`, `https`, `tcp`; `source` one of `manual`, `docker`, `process`, `tailscale`, `kubernetes`; service `health` one of `unknown`, `healthy`, `unhealthy`; DNS `label` up to 100 and `credential` 1 to 8192 characters; `approved_by` 1 to 100; `notes` up to 2000; a heartbeat carries at most 2000 services; `tailscale_ip` must be an IP address.
+- An unexpected server error is `500 internal_error` with no detail; the log records the exception type and route only.
 - IDs are UUID4 strings. Timestamps are ISO-8601 UTC strings. Secrets never appear in any response or log.
 
 ## Endpoints
@@ -38,10 +40,10 @@ Base URL in dev: `http://127.0.0.1:8787`. The web dev server proxies `/api` to i
 | POST | `/api/v1/deployments/{id}/validate` | DRAFT to VALIDATING to READY_FOR_APPROVAL or VALIDATION_FAILED | Deployment |
 | POST | `/api/v1/deployments/{id}/approve` | `{approved_by, reviewed?:bool}` only from READY_FOR_APPROVAL; `reviewed:true` required when classification is `unknown` | Deployment (`APPROVED`) |
 | POST | `/api/v1/deployments/{id}/apply` | only from APPROVED: APPLYING, VERIFYING, ACTIVE (or APPLY_FAILED / VERIFICATION_FAILED). Writes the Traefik dynamic file; DNS step is skipped unless `GATEHOUSE_LIVE_DNS=1` | Deployment |
-| POST | `/api/v1/deployments/{id}/rollback` | restores the previous revision, state ROLLED_BACK | Deployment |
-| POST | `/api/v1/deployments/{id}/disable` | removes that route, state DISABLED | Deployment |
+| POST | `/api/v1/deployments/{id}/rollback` | only from ACTIVE, APPLY_FAILED or VERIFICATION_FAILED. Restores the previous revision; a route that has only its first revision has nothing to restore, so its file is removed. State ROLLED_BACK. Any other state is 409 | Deployment |
+| POST | `/api/v1/deployments/{id}/disable` | only from ACTIVE, APPLY_FAILED or VERIFICATION_FAILED, else 409. Removes that route's file, state DISABLED | Deployment |
 | POST | `/api/v1/emergency/disable-public` | disables every public route | `{"disabled":n}` |
-| GET | `/api/v1/audit` | query `?limit=100` newest first | `[AuditEvent]` |
+| GET | `/api/v1/audit` | query `?limit=100` (1 to 1000, else 422) newest first | `[AuditEvent]` |
 | POST | `/api/v1/nodes/sync-tailscale` | read-only: imports tailnet devices as `discovery_only` nodes, updates `os`, `tailscale_ip`, `status` of existing ones | `{"created":n,"updated":n}` |
 | POST | `/api/v1/dns-connections/{id}/validate` | contacts the provider only when `GATEHOUSE_LIVE_DNS=1`, otherwise 409 `live_dns_disabled` | DnsConnection |
 | GET | `/api/v1/ingress/tunnel` | read-only inspection of the cloudflared config named by `GATEHOUSE_CLOUDFLARED_CONFIG` | `{status:"VERIFIED"\|"BLOCKED"\|"FAILED"\|"UNAVAILABLE", reason, tunnel, rules:[{hostname,service}]}` |

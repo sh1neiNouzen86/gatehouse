@@ -12,7 +12,8 @@ def _check_token(authorization: str | None, expected: str):
     if not authorization or not authorization.startswith('Bearer '):
         raise HTTPException(status_code=401, detail='missing bearer token')
     token = authorization[7:].strip()
-    if not expected or not secrets.compare_digest(token, expected):
+    # Bytes, not str: compare_digest raises TypeError on a non-ASCII str, which would turn a bad header into a 500.
+    if not expected or not secrets.compare_digest(token.encode('utf-8'), expected.encode('utf-8')):
         raise HTTPException(status_code=401, detail='invalid token')
 
 
@@ -73,3 +74,7 @@ def install_logging_filter():
     root.addFilter(RedactingFilter())
     for name in ('uvicorn', 'uvicorn.access', 'uvicorn.error', 'fastapi'):
         logging.getLogger(name).addFilter(RedactingFilter())
+    # httpx logs every request URL at INFO, and Namecheap carries its API key in the query string. A filter on a logger
+    # never sees records propagating up from child loggers, so the redaction above cannot catch this: silence it at the source.
+    for name in ('httpx', 'httpcore'):
+        logging.getLogger(name).setLevel(logging.WARNING)

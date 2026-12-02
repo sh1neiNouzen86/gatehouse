@@ -1,30 +1,41 @@
 from __future__ import annotations
 
+import ipaddress
+import re
 from datetime import datetime
 from typing import Any, Literal
 
-import re
-
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 
 _DNS_LABEL = re.compile(r'^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$')
+
+# Request bodies are bounded: a name or label longer than this is a mistake or an attack, never data.
+_NAME = Field(min_length=1, max_length=253)
+_PORT = Field(ge=1, le=65535)
 
 
 def _dns_name(value: str, min_labels: int) -> str:
     value = value.strip().lower()
     labels = value.split('.')
-    if not value or len(value) > 200 or len(labels) < min_labels or not all(_DNS_LABEL.match(label) for label in labels):
+    if not value or len(value) > 200 or len(labels) < min_labels or not all(_DNS_LABEL.fullmatch(label) for label in labels):
         raise ValueError('invalid DNS name')
     return value
 
 
 class NodeCreate(BaseModel):
-    name: str
+    name: str = _NAME
     os: Literal['linux', 'windows', 'other'] = 'linux'
-    address: str = ''
-    tailscale_ip: str | None = None
+    address: str = Field(default='', max_length=253)
+    tailscale_ip: str | None = Field(default=None, max_length=64)
     kind: Literal['agent', 'discovery_only'] = 'agent'
+
+    @field_validator('tailscale_ip')
+    @classmethod
+    def _tailscale_ip(cls, value: str | None) -> str | None:
+        if value:
+            ipaddress.ip_address(value)
+        return value
 
 
 class NodeOut(BaseModel):
@@ -40,17 +51,17 @@ class NodeOut(BaseModel):
 
 
 class ServiceCreate(BaseModel):
-    name: str
-    node_id: str
-    port: int
+    name: str = _NAME
+    node_id: str = Field(min_length=1, max_length=64)
+    port: int = _PORT
     protocol: Literal['http', 'https', 'tcp'] = 'http'
     source: Literal['manual', 'docker', 'process', 'tailscale', 'kubernetes'] = 'manual'
 
 
 class ServicePatch(BaseModel):
-    name: str | None = None
-    health: str | None = None
-    notes: str | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=253)
+    health: Literal['unknown', 'healthy', 'unhealthy'] | None = None
+    notes: str | None = Field(default=None, max_length=2000)
 
 
 class ServiceOut(BaseModel):
@@ -72,8 +83,8 @@ class ServiceOut(BaseModel):
 
 class DnsConnectionCreate(BaseModel):
     provider: Literal['cloudflare', 'porkbun', 'namecheap', 'route53', 'digitalocean']
-    label: str = ''
-    credential: str
+    label: str = Field(default='', max_length=100)
+    credential: str = Field(min_length=1, max_length=8192)
 
 
 class DnsConnectionOut(BaseModel):
@@ -87,7 +98,7 @@ class DnsConnectionOut(BaseModel):
 
 class DomainCreate(BaseModel):
     zone: str
-    dns_connection_id: str
+    dns_connection_id: str = Field(min_length=1, max_length=64)
 
     @field_validator('zone')
     @classmethod
@@ -104,8 +115,8 @@ class DomainOut(BaseModel):
 
 
 class DeploymentCreate(BaseModel):
-    service_id: str
-    domain_id: str
+    service_id: str = Field(min_length=1, max_length=64)
+    domain_id: str = Field(min_length=1, max_length=64)
     subdomain: str
     ingress: Literal['tailscale', 'tunnel', 'direct'] = 'tailscale'
     access: Literal['private', 'public', 'public_auth'] = 'private'
@@ -131,7 +142,7 @@ class DeploymentOut(BaseModel):
 
 
 class ApproveRequest(BaseModel):
-    approved_by: str
+    approved_by: str = Field(min_length=1, max_length=100)
     reviewed: bool = False
 
 
@@ -161,15 +172,15 @@ class AuditEventOut(BaseModel):
 
 
 class HeartbeatService(BaseModel):
-    name: str
-    port: int
-    protocol: str = 'http'
-    source: str = 'manual'
+    name: str = _NAME
+    port: int = _PORT
+    protocol: Literal['http', 'https', 'tcp'] = 'http'
+    source: Literal['manual', 'docker', 'process', 'tailscale', 'kubernetes'] = 'manual'
 
 
 class HeartbeatRequest(BaseModel):
-    node_name: str
-    services: list[HeartbeatService] = []
+    node_name: str = _NAME
+    services: list[HeartbeatService] = Field(default_factory=list, max_length=2000)
 
 
 class OverviewOut(BaseModel):

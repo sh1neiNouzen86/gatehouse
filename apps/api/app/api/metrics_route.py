@@ -19,7 +19,7 @@ def _check_metrics_token(authorization):
     if not authorization or not authorization.startswith('Bearer '):
         raise HTTPException(status_code=401, detail='missing bearer token')
     token = authorization[7:].strip()
-    if not expected or not hmac.compare_digest(token, expected):
+    if not expected or not hmac.compare_digest(token.encode('utf-8'), expected.encode('utf-8')):
         raise HTTPException(status_code=401, detail='invalid token')
 
 

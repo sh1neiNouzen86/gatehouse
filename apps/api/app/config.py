@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from cryptography.fernet import Fernet
@@ -50,8 +51,15 @@ class Settings(BaseSettings):
                 self.gatehouse_secret_key = key_path.read_text().strip()
             else:
                 key = Fernet.generate_key().decode()
-                key_path.write_text(key)
-                key_path.chmod(0o600)
+                # Created owner-only from the first byte: write_text then chmod leaves a window where the key is world-readable.
+                try:
+                    fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                except FileExistsError:
+                    # Another process created it between the exists() check and here: use its key, never write a second one.
+                    self.gatehouse_secret_key = key_path.read_text().strip()
+                    return self
+                with os.fdopen(fd, 'w') as handle:
+                    handle.write(key)
                 self.gatehouse_secret_key = key
         return self
 

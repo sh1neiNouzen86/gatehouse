@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager
 
@@ -57,7 +58,8 @@ async def lifespan(app):
 
 def create_app() -> FastAPI:
     install_logging_filter()
-    app = FastAPI(title='gatehouse', version='0.1.0', lifespan=lifespan)
+    # The interactive docs and the OpenAPI schema are not served: every route except /health and /version needs the token, and the contract is docs/API.md.
+    app = FastAPI(title='gatehouse', version='0.1.0', lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(RequestMetricsMiddleware)
 
     @app.exception_handler(HTTPException)
@@ -70,6 +72,8 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(Exception)
     async def generic_handler(request: Request, exc: Exception):
+        # The type and the route only: an exception message can carry request data or a secret.
+        logging.getLogger('uvicorn.error').error('unhandled %s on %s %s', type(exc).__name__, request.method, request.url.path)
         return JSONResponse(status_code=500, content={'error': {'code': 'internal_error', 'message': 'internal error'}})
 
     @app.get('/health')
