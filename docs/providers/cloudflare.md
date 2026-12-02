@@ -28,10 +28,21 @@ The marker lives in the record's `comment` field, so ownership is per record. A 
 
 - `create_record` does not check for an existing record with the same name and type, so it can create a duplicate; Cloudflare may reject some of these itself.
 - `proxied` is passed through as given; the adapter does not decide it. Apply asks for proxied records for `direct` and `tunnel` deployments and unproxied ones for tailnet routes.
-- Zone settings (SSL mode, Authenticated Origin Pulls, Always HTTPS, minimum TLS) are never read or changed.
+
+## Changes beyond DNS
+
+`app/cloudflare_outside.py`, used only as described in `docs/architecture/PUBLISHING.md`.
+
+| Purpose | Calls | Token permission (from Cloudflare's docs, not tried) |
+|---|---|---|
+| Zone settings | `GET` and `PATCH /zones/{zone}/settings/{ssl, tls_client_auth, always_use_https, min_tls_version}` | Zone Settings: Read to check, Edit to change |
+| Tunnels | `GET /accounts/{account}/cfd_tunnel`, `GET` and `PUT .../cfd_tunnel/{id}/configurations` | Account, Cloudflare Tunnel: Read to list, Edit to change |
+
+A token without a permission gets `refused`, not a partial result. Give these only to a token used for that purpose.
 
 ## Verification
 
 - Mock: create sets the marker; deleting an unowned record raises (test in `packages/dns-providers/tests/test_dns.py`).
 - Inline, not saved as tests: three pages of zones and two of records are all returned; a mock that pages forever ends in `ProviderError`.
+- Zone settings and tunnels: a fake API, local.
 - Live: never run. No Cloudflare API call has been made by Gatehouse.

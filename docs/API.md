@@ -34,14 +34,21 @@ Base URL in dev: `http://127.0.0.1:8787`. The web dev server proxies `/api` to i
 | GET | `/api/v1/dns-connections/{id}/zones` | lists the provider's zones; only when `GATEHOUSE_LIVE_DNS=1`, otherwise 409 `live_dns_disabled`; 409 `credential_unreadable`; 502 `provider_error` with no detail; at most 1000, sorted by name | `[{id,name}]` |
 | POST | `/api/v1/domains` | `{zone, dns_connection_id}` | Domain |
 | GET | `/api/v1/domains` | | `[Domain]` |
-| POST | `/api/v1/deployments` | `{service_id, domain_id, subdomain, ingress:"tailscale"\|"tunnel"\|"direct", access:"private"\|"public"\|"public_auth"}` | Deployment (state `DRAFT`); 422 if service classification is `sensitive` |
+| DELETE | `/api/v1/domains/{id}` | 409 while a deployment under it is approved, applying, active or failed | `{"deleted":true}` |
+| GET | `/api/v1/deployments/{id}/readiness` | changes nothing; with live DNS on it reads zone settings | `{supported, reason, runtime, route, dns, domain_id, zone, items:[{key,title,status:"ok"\|"todo"\|"blocked"\|"info",who:"gatehouse"\|"you",detail,action:null\|{id,label,confirm,value}}]}` |
+| GET, PUT | `/api/v1/deployments/{id}/options` | `{host_header, skip_tls_verify, tunnel_id}`; PUT only in DRAFT, VALIDATION_FAILED, READY_FOR_APPROVAL (returns it to DRAFT), ROLLED_BACK or DISABLED, else 409; 422 for a bad host header or tunnel id | the options |
+| GET | `/api/v1/domains/{id}/zone-settings` | 409 `live_dns_disabled`; Cloudflare only (422) | `[{id,current,recommended,ok}]` |
+| GET | `/api/v1/domains/{id}/tunnels` | same conditions | `[{id,name,status,remote}]` |
+| POST | `/api/v1/domains/{id}/zone-settings` | `{confirm_zone, ids?}`; 409 `outside_changes_disabled` unless live DNS and `GATEHOUSE_MANAGE_CLOUDFLARE`; 422 unless `confirm_zone` is the zone; 409 `refused`, 502 `provider_error` | `[{id,current,recommended,ok}]` |
+| POST | `/api/v1/domains/{id}/certificate-token` | `{confirm_zone}`; same conditions. Hands the proxy the connection's token; nothing is returned of it | `{where, restart_needed}` |
+| POST | `/api/v1/deployments` | `{service_id, domain_id, subdomain, ingress:"tailscale"\|"tunnel"\|"direct", access:"private"\|"public"\|"public_auth"}` | Deployment (state `DRAFT`); 422 for non-private access to a `sensitive` service |
 | GET | `/api/v1/deployments` | | `[Deployment]` |
 | GET | `/api/v1/deployments/{id}` | | Deployment |
 | GET | `/api/v1/deployments/{id}/preview` | read-only dry run, changes nothing | Preview |
 | POST | `/api/v1/deployments/{id}/validate` | DRAFT to VALIDATING to READY_FOR_APPROVAL or VALIDATION_FAILED | Deployment |
-| POST | `/api/v1/deployments/{id}/approve` | `{approved_by, reviewed?:bool, confirm_hostname?}` only from READY_FOR_APPROVAL; `reviewed:true` required when classification is `unknown`; a `public` or `public_auth` deployment needs `confirm_hostname` equal to its hostname, else 422 | Deployment (`APPROVED`) |
+| POST | `/api/v1/deployments/{id}/approve` | `{approved_by, reviewed?:bool, confirm_hostname?}` only from READY_FOR_APPROVAL; `reviewed:true` required when classification is `unknown` or `sensitive`; a `public` or `public_auth` deployment needs `confirm_hostname` equal to its hostname, else 422 | Deployment (`APPROVED`) |
 | POST | `/api/v1/deployments/{id}/cancel` | only from DRAFT, VALIDATION_FAILED, READY_FOR_APPROVAL or APPROVED, else 409. Touches no route or record. State CANCELLED, which is final | Deployment |
-| POST | `/api/v1/deployments/{id}/apply` | only from APPROVED: APPLYING, VERIFYING, ACTIVE (or APPLY_FAILED / VERIFICATION_FAILED). Publishes the route (a Traefik dynamic file, or for a public `direct` deployment with `GATEHOUSE_PUBLIC_ENTRYPOINT` set, objects in Gatehouse's own Kubernetes namespace), then, only with `GATEHOUSE_LIVE_DNS=1`, writes and verifies the DNS record. If the record fails, the route is removed again | Deployment |
+| POST | `/api/v1/deployments/{id}/apply` | only from APPROVED: APPLYING, VERIFYING, ACTIVE (or APPLY_FAILED / VERIFICATION_FAILED). Publishes what the case needs (`docs/architecture/PUBLISHING.md`): a route as cluster objects or a Traefik file, a tunnel hostname, and with `GATEHOUSE_LIVE_DNS=1` the DNS record. A failure removes what was published | Deployment |
 | POST | `/api/v1/deployments/{id}/rollback` | only from ACTIVE, APPLY_FAILED or VERIFICATION_FAILED. Restores the previous file revision; a route that has only its first revision has nothing to restore, so it is removed, and a public cluster route is always removed. A DNS record this deployment wrote is deleted when its route is removed (a note in `errors` says so if it could not be). State ROLLED_BACK. Any other state is 409; 502 if the route could not be taken down, state unchanged | Deployment |
 | POST | `/api/v1/deployments/{id}/disable` | only from ACTIVE, APPLY_FAILED or VERIFICATION_FAILED, else 409. Removes that route and the DNS record it wrote, state DISABLED; 502 if the route could not be taken down | Deployment |
 | POST | `/api/v1/emergency/disable-public` | disables every public route | `{"disabled":n}`, plus `"failed":m` if any route could not be removed |
@@ -51,7 +58,7 @@ Base URL in dev: `http://127.0.0.1:8787`. The web dev server proxies `/api` to i
 | POST | `/api/v1/nodes/sync-tailscale` | read-only: imports tailnet devices as `discovery_only` nodes, updates `os`, `tailscale_ip`, `status` of existing ones | `{"created":n,"updated":n}` |
 | POST | `/api/v1/dns-connections/{id}/validate` | contacts the provider only when `GATEHOUSE_LIVE_DNS=1`, otherwise 409 `live_dns_disabled` | DnsConnection |
 | GET | `/api/v1/ingress/tunnel` | read-only inspection of the cloudflared config named by `GATEHOUSE_CLOUDFLARED_CONFIG` | `{status:"VERIFIED"\|"BLOCKED"\|"FAILED"\|"UNAVAILABLE", reason, tunnel, rules:[{hostname,service}]}` |
-| POST | `/api/v1/agent/heartbeat` | agent token. `{node_name, services:[{name,port,protocol,source}]}`; upserts private services, sets node online | `{"accepted":n}` |
+| POST | `/api/v1/agent/heartbeat` | agent token. `{node_name, tailscale_ip?, services:[{name,port,protocol,source}]}`; upserts private services, sets node online. `tailscale_ip` is taken only if it is in `100.64.0.0/10` and the node has none | `{"accepted":n}` |
 
 ## Objects
 - **Node**: `{id, name, os, address, tailscale_ip, kind, status:"unknown"|"online"|"offline", last_heartbeat, created_at}`
@@ -69,7 +76,7 @@ Base URL in dev: `http://127.0.0.1:8787`. The web dev server proxies `/api` to i
 Python import roots are listed in `pyproject.toml` (`pythonpath`). Shared types: `gatehouse_shared.models` (`RouteSpec`, `DNSRecord`, `Zone`, `OWNER_MARKER`, `ROUTE_PREFIX`) and `gatehouse_shared.classify.classify(name, port, protocol) -> (classification, reason)`.
 
 `gatehouse_proxy.traefik` (packages/proxy-engine):
-- `build_dynamic_config(routes: list[RouteSpec]) -> dict` Traefik dynamic config. Router/service/middleware names start with `gh-`. Private access adds middleware `gh-private-only` (ipAllowList `100.64.0.0/10`, Tailscale CGNAT). `public_auth` adds `gh-auth` (basicAuth placeholder users file reference, no inline secrets).
+- `build_dynamic_config(routes: list[RouteSpec]) -> dict` Traefik dynamic config with `http`, `tcp` and `tls` sections as needed, never an empty one. Names start with `gh-`. `RouteSpec` is filled by `app/plan.py`.
 - `render_yaml(config: dict) -> str` with a first-line header comment containing `managed-by=gatehouse`.
 - `detect_conflicts(routes: list[RouteSpec]) -> list[Conflict]` (`Conflict` dataclass: `kind` in `duplicate_hostname|unsafe_backend`, `hostname`, `route_ids`, `detail`).
 - `validate_config(config: dict) -> list[str]` list of error strings, empty when valid.

@@ -19,8 +19,12 @@ scripts/dev.sh        # API on 127.0.0.1:8787, web UI on 127.0.0.1:5173
 - Every service starts **private**. Nothing is published, and no DNS record, tunnel or firewall rule changes, without an explicit approval step. Apply is only possible after approval.
 - Nothing contacts a DNS provider unless `GATEHOUSE_LIVE_DNS=1`. With it on, applying an approved deployment writes and verifies that hostname's record, and rollback or disable deletes it. Records Gatehouse did not create are never changed.
 - Approving a public route needs the hostname typed, checked by the server. A public route in a cluster is published only when a public entrypoint is configured, and `public_auth` puts a username and password in front of it (stored only as a hash).
-- Sensitive ports and services (databases, SSH, RDP, admin panels, and so on) cannot be deployed.
-- The existing Cloudflare tunnel (`existing-tunnel`) is only read, never modified.
+- Sensitive ports and services (databases, SSH, RDP, admin panels, and so on) can only be published privately, after a reviewed confirmation. Public access is refused.
+- Cloudflare tunnels and zone settings are changed only with `GATEHOUSE_MANAGE_CLOUDFLARE=1` and live DNS, each change confirmed. Both are off by default.
+
+## What can be published
+
+Web and raw TCP services; private, public or behind a password; over Tailscale, a tunnel or direct; into Kubernetes or plain Traefik 3. The setup checks on the Publish page say what is ready and what is left to do. The full table, including what is refused and what has been verified, is `docs/architecture/PUBLISHING.md`.
 - DNS credentials are encrypted at rest and are never returned by the API or written to logs or the audit trail.
 - Node agents and discovery are read-only. The health prober only contacts loopback and Tailscale addresses and never link-local ones.
 
@@ -47,10 +51,18 @@ Set in `.env` or the environment (see `.env.example`):
 | `GATEHOUSE_TRAEFIK_DYNAMIC_DIR` | `<data>/traefik/dynamic` | Where `gh-` Traefik files are written |
 | `GATEHOUSE_LIVE_DNS` | `0` | Allow real DNS changes (after approval) |
 | `GATEHOUSE_PROXY_ADDRESS` | empty | Address DNS records point at (the proxy host's Tailscale IP) |
-| `GATEHOUSE_PUBLIC_ENTRYPOINT` | empty | Existing internet-facing Traefik entrypoint in the cluster; empty turns public cluster publishing off |
-| `GATEHOUSE_PUBLIC_CERT_RESOLVER` | empty | Certificate resolver for public hostnames |
+| `GATEHOUSE_PUBLISHER` | `auto` | `cluster`, `file`, or `auto` (cluster when running in Kubernetes) |
+| `GATEHOUSE_PRIVATE_ENTRYPOINT`, `GATEHOUSE_TUNNEL_ENTRYPOINT` | empty (`websecure`) | Proxy entry points for private and tunnel routes |
+| `GATEHOUSE_PUBLIC_ENTRYPOINT` | empty | Internet-facing entry point; required for public routes in a cluster (file mode defaults to `websecure`) |
+| `GATEHOUSE_TCP_ENTRYPOINT` | empty | Internet-facing entry point for public raw TCP; empty refuses it |
+| `GATEHOUSE_PUBLIC_CERT_RESOLVER`, `GATEHOUSE_PRIVATE_CERT_RESOLVER` | empty (automatic) | Certificate resolvers |
+| `GATEHOUSE_PRIVATE_ALLOW` | `100.64.0.0/10` | Sources allowed on private routes |
+| `GATEHOUSE_PRIVATE_TLS_OPTION` | empty | `own` gives private and tunnel routes their own TLS option, for a proxy whose default one demands a client certificate |
+| `GATEHOUSE_TRAEFIK_USERS_FILE` | empty | File mode: the sign-in users file as the proxy sees it |
 | `GATEHOUSE_PUBLIC_ADDRESS` | empty | Address public direct records point at; empty detects it |
-| `GATEHOUSE_TUNNEL_TARGET` | empty | CNAME target for tunnel hostnames |
+| `GATEHOUSE_TUNNEL_TARGET`, `GATEHOUSE_TUNNEL_ORIGIN` | empty | Tunnel CNAME target when none is picked; this proxy as the tunnel host reaches it |
+| `GATEHOUSE_MANAGE_CLOUDFLARE` | `0` | Allows confirmed changes to Cloudflare zone settings and tunnels (needs live DNS too) |
+| `GATEHOUSE_CERT_TOKEN_SECRET`, `GATEHOUSE_CERT_TOKEN_KEY` | empty, `token` | Cluster only: existing Secret and key for the proxy's DNS token |
 | `GATEHOUSE_WEB_DIR` | unset | Built UI directory to serve |
 | `GATEHOUSE_HEALTH_INTERVAL` | `30` | Seconds between probes; `0` turns the loops off |
 | `GATEHOUSE_RETENTION_HOURS` | `24` | How long probe samples, spans and traffic are kept |
