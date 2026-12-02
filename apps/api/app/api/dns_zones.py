@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -15,11 +15,11 @@ router = APIRouter()
 
 
 @router.get('/dns-connections/{conn_id}/zones')
-async def list_dns_connection_zones(conn_id: str, db: Session = Depends(get_db)):
+async def list_dns_connection_zones(conn_id: str, read_only: bool = Query(default=False), db: Session = Depends(get_db)):
     conn = db.query(DnsConnection).filter(DnsConnection.id == conn_id).first()
     if conn is None:
         raise HTTPException(status_code=404, detail='dns connection not found')
-    if not get_settings().gatehouse_live_dns:
+    if not get_settings().gatehouse_live_dns and not read_only:
         return JSONResponse(status_code=409, content={'error': {'code': 'live_dns_disabled', 'message': 'set GATEHOUSE_LIVE_DNS=1 to contact the DNS provider'}})
     try:
         zones = await list_provider_zones(conn)

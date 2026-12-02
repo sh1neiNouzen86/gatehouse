@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -81,12 +81,12 @@ def sync_kubernetes_services(db: Session = Depends(get_db)):
 
 
 @router.post('/dns-connections/{conn_id}/validate', response_model=DnsConnectionOut)
-async def validate_dns_connection(conn_id: str, db: Session = Depends(get_db)):
+async def validate_dns_connection(conn_id: str, read_only: bool = Query(default=False), db: Session = Depends(get_db)):
     conn = db.query(DnsConnection).filter(DnsConnection.id == conn_id).first()
     if conn is None:
         raise HTTPException(status_code=404, detail='dns connection not found')
     settings = get_settings()
-    if not settings.gatehouse_live_dns:
+    if not settings.gatehouse_live_dns and not read_only:
         return JSONResponse(status_code=409, content={'error': {'code': 'live_dns_disabled', 'message': 'set GATEHOUSE_LIVE_DNS=1 to contact the DNS provider'}})
     credential = decrypt_credential(conn.credential_encrypted)
     try:
