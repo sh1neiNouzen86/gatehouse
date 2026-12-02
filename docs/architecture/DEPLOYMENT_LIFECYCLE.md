@@ -4,7 +4,7 @@ Sources: `apps/api/app/deploy.py` and `apps/api/app/api/deployments.py`, as on d
 
 ## Overview
 
-A deployment exposes one service at one hostname. It is created in `DRAFT`, validated, approved, applied by writing a Traefik dynamic-config file, and then `ACTIVE`. From there it can be rolled back or disabled. DNS is never applied by these endpoints: preview and the validate/apply audit records note DNS as skipped (dry run).
+A deployment exposes one service at one hostname. It is created in `DRAFT`, validated, approved, applied and then `ACTIVE`; from there it can be rolled back or disabled. Before it is applied it can be cancelled. Apply publishes a route and, only with `GATEHOUSE_LIVE_DNS=1`, writes the DNS record for it.
 
 ## States and allowed transitions
 
@@ -12,11 +12,11 @@ A deployment exposes one service at one hostname. It is created in `DRAFT`, vali
 
 | State | May move to |
 | --- | --- |
-| DRAFT | VALIDATING |
+| DRAFT | VALIDATING, CANCELLED |
 | VALIDATING | READY_FOR_APPROVAL, VALIDATION_FAILED |
-| VALIDATION_FAILED | VALIDATING |
-| READY_FOR_APPROVAL | APPROVED, VALIDATING |
-| APPROVED | APPLYING |
+| VALIDATION_FAILED | VALIDATING, CANCELLED |
+| READY_FOR_APPROVAL | APPROVED, VALIDATING, CANCELLED |
+| APPROVED | APPLYING, CANCELLED |
 | APPLYING | VERIFYING, APPLY_FAILED |
 | VERIFYING | ACTIVE, VERIFICATION_FAILED |
 | ACTIVE | DISABLED, ROLLED_BACK |
@@ -24,8 +24,9 @@ A deployment exposes one service at one hostname. It is created in `DRAFT`, vali
 | VERIFICATION_FAILED | APPLYING, DISABLED, ROLLED_BACK |
 | ROLLED_BACK | VALIDATING |
 | DISABLED | VALIDATING |
+| CANCELLED | none (final) |
 
-Note: `transition()` is only called for the VALIDATING and APPLYING entries. Other state changes in `deploy.py` and `deployments.py` assign `deployment.state` directly and commit, so they do not go through `transition()`.
+Note: `transition()` is only called for the VALIDATING, APPLYING and CANCELLED entries. Other state changes in `deploy.py` and `deployments.py` assign `deployment.state` directly and commit, so they do not go through `transition()`.
 
 ## Endpoints
 
@@ -33,7 +34,7 @@ All endpoints are in `app/api/deployments.py`, under `/api/v1` (see `app/main.py
 
 | Endpoint | Behaviour |
 | --- | --- |
-| POST /emergency/disable-public | Disables every ACTIVE public deployment, returns `{disabled: count}` |
+| POST /emergency/disable-public | Disables every ACTIVE or VERIFICATION_FAILED public deployment, returns `{disabled}` plus `failed` if a route could not be removed |
 | POST /deployments | Creates a deployment in DRAFT, 201 |
 | GET /deployments | Lists deployments by `created_at` |
 | GET /deployments/{deployment_id} | Returns one deployment |
@@ -41,8 +42,9 @@ All endpoints are in `app/api/deployments.py`, under `/api/v1` (see `app/main.py
 | POST /deployments/{deployment_id}/validate | DRAFT, VALIDATION_FAILED, ROLLED_BACK or DISABLED only, else 409 |
 | POST /deployments/{deployment_id}/approve | READY_FOR_APPROVAL only, else 409 |
 | POST /deployments/{deployment_id}/apply | APPROVED only, else 409 |
-| POST /deployments/{deployment_id}/rollback | Guarded by `rollback_deployment`, ValueError becomes 409 |
-| POST /deployments/{deployment_id}/disable | Guarded by `disable_deployment`, ValueError becomes 409 |
+| POST /deployments/{deployment_id}/rollback | Guarded by `rollback_deployment`: ValueError becomes 409, `RouteNotRemoved` 502 |
+| POST /deployments/{deployment_id}/disable | Guarded by `disable_deployment`: ValueError becomes 409, `RouteNotRemoved` 502 |
+| POST /deployments/{deployment_id}/cancel | DRAFT, VALIDATION_FAILED, READY_FOR_APPROVAL or APPROVED only, else 409. Touches no route or record |
 
 ## Create
 
@@ -53,9 +55,12 @@ All endpoints are in `app/api/deployments.py`, under `/api/v1` (see `app/main.py
 `build_preview(db, deployment)` runs `validate_deployment` and renders the Traefik YAML for the resulting spec when one exists. It returns the service dict (or null), `backend` (empty when there is no spec), `hostname`, `dns_provider`, `dns_changes`, `ingress`, `tls: true`, `access`, `status`, `traefik_yaml`, `conflicts`, and `checks`.
 
 - `dns_provider` is the longest matching `Domain.zone` that the hostname equals or ends with (`.` + zone); otherwise null.
-- Tunnel ingress: appends a `tunnel route` check, ok, noting the existing tunnel is read-only, the owner adds the hostname to the tunnel, and no DNS change is proposed. No `dns_changes`.
-- Other ingress: appends a `proxy address configured` check. When `GATEHOUSE_PROXY_ADDRESS` is set, `dns_changes` is one entry: create an A record for the hostname with that address as content. When unset, the check detail says to set `GATEHOUSE_PROXY_ADDRESS` to the proxy host address.
-- `status` is `ready` when `gatehouse_live_dns` is set, otherwise `skipped (dry run)`. Preview proposes DNS only; it applies nothing.
+- The proposed record depends on `record_kind` (a `private` deployment is always treated as `tailscale`):
+  - `tailscale`: `A` to `GATEHOUSE_PROXY_ADDRESS`, with the check "proxy address configured".
+  - `direct`: `A` to `GATEHOUSE_PUBLIC_ADDRESS`, or "looked up when applied"; proxied when the provider is Cloudflare.
+  - `tunnel`: `CNAME` to `GATEHOUSE_TUNNEL_TARGET` when set, otherwise no record. Either way the owner adds the hostname to the existing tunnel; Gatehouse never changes it.
+- In cluster mode (below) `traefik_yaml` shows the Kubernetes objects instead of a Traefik file.
+- `status` is `ready` when `gatehouse_live_dns` is set, otherwise `skipped (dry run)`. Preview applies nothing.
 
 ## Validate
 
@@ -77,45 +82,50 @@ All endpoints are in `app/api/deployments.py`, under `/api/v1` (see `app/main.py
 
 ## Approve
 
-`POST /deployments/{id}/approve` accepts only READY_FOR_APPROVAL, else 409 (`cannot approve from <state>`). If the service classification is `unknown` and the request body has `reviewed` false, it is 422 (`reviewed:true required when classification is unknown`). Otherwise state becomes `APPROVED`. Audit actor is `payload.approved_by`, event `deployment.approve`.
+`POST /deployments/{id}/approve` accepts only READY_FOR_APPROVAL, else 409. If the service classification is `unknown` and `reviewed` is false, 422. For `public` and `public_auth`, `confirm_hostname` must equal the hostname exactly, else 422: the typed-hostname gate is enforced by the server, not only by the UI. Audit actor is `payload.approved_by`, event `deployment.approve` with hostname and access.
+
+## Two ways to publish
+
+`uses_cluster` is true for a `direct` deployment with `public` or `public_auth` access when `GATEHOUSE_PUBLIC_ENTRYPOINT` is set. Then the route is a set of objects in Gatehouse's own namespace (`app/publish_k8s.py`): a Service and Endpoints for the backend, a basic-auth Middleware for `public_auth`, and an IngressRoute on that one entrypoint, picked up by the cluster's existing Traefik. Everything else is a Traefik dynamic file. Cluster mode adds the checks "public entrypoint", "cluster route" and, for `public_auth`, "sign-in set".
 
 ## Apply
 
-`POST /deployments/{id}/apply` accepts only APPROVED, else 409 (`cannot apply from <state>`). It calls `transition(deployment, 'APPLYING')`, commits, then `apply_deployment`:
+`POST /deployments/{id}/apply` accepts only APPROVED, else 409, moves to APPLYING, then `apply_deployment`:
 
-1. Re-runs `validate_deployment`. If there is no spec or any check fails, state becomes `APPLY_FAILED`, `errors_json` is the failing check details, and it commits and returns. No file is written.
-2. Writes the rendered YAML atomically to the route file (see below) and saves it in the revision store; `deployment.revision` is set to the saved revision.
-3. If the file does not exist after the write, state becomes `VERIFICATION_FAILED` with error `traefik file missing after write`.
-4. If `validate_config` reports errors, state becomes `VERIFICATION_FAILED` with those errors.
-5. Otherwise state becomes `ACTIVE` and errors are cleared.
+1. Re-runs validation. Any failed check: `APPLY_FAILED`, nothing is published.
+2. Publishes the route (cluster objects or the file) and saves the text in the revision store. A cluster route that cannot be read back, or a file that is missing or invalid, is `VERIFICATION_FAILED`.
+3. Only with `GATEHOUSE_LIVE_DNS=1`: writes and verifies the DNS record (`app/dns_records.py`). It refuses to touch a name that holds a record Gatehouse did not create. If this step fails the route is removed again and the state is `APPLY_FAILED` (`VERIFICATION_FAILED` if the route could not be removed). A tunnel deployment without `GATEHOUSE_TUNNEL_TARGET` writes nothing.
+4. `ACTIVE`.
 
-Audit: `deployment.apply` with the resulting state and dns `skipped (dry run)`. The APPLYING and VERIFYING states exist in `ALLOWED_TRANSITIONS` but `apply_deployment` assigns APPLY_FAILED, VERIFICATION_FAILED, or ACTIVE directly; it does not pass through VERIFYING via `transition()`.
+Audit: `deployment.apply`, and `dns.record_written` when a record was written. The VERIFYING state is listed in `ALLOWED_TRANSITIONS` but `apply_deployment` does not pass through it.
 
 ## Rollback
 
-`rollback_deployment` refuses any state not in `ALLOWED_TRANSITIONS` for `ROLLED_BACK`, raising `ValueError`; the endpoint turns that into 409. Only ACTIVE, APPLY_FAILED, and VERIFICATION_FAILED list `ROLLED_BACK`, so only those states can roll back.
+Only from ACTIVE, APPLY_FAILED or VERIFICATION_FAILED, else 409.
 
-- With a previous revision: it reads the previous revision text from the revision store, writes it atomically to the route file, sets `deployment.revision` to the previous revision, and sets state `ROLLED_BACK` with errors cleared.
-- With no previous revision (first-revision rollback): it removes the route file if it exists, leaves `deployment.revision` unchanged, and sets state `ROLLED_BACK` with errors cleared.
-
-Audit: `deployment.rollback` with the resulting state. Rollback touches only the route file and the deployment row; it does not change DNS and does not delete revision history.
+- File mode with a previous revision: restores that text. State `ROLLED_BACK`; DNS untouched.
+- File mode with only a first revision, and always in cluster mode: removes the route, so a public route is never left open by a rollback. Then deletes the DNS record this deployment wrote.
 
 ## Disable
 
-`disable_deployment` refuses any state not in `ALLOWED_TRANSITIONS` for `DISABLED`, raising `ValueError`; the endpoint turns that into 409. Only ACTIVE, APPLY_FAILED, and VERIFICATION_FAILED list `DISABLED`, so only those states can be disabled.
+Same guard. Removes the route, then the DNS record this deployment wrote. State `DISABLED`.
 
-It removes the route file if it exists, sets state `DISABLED`, and clears errors. Audit: `deployment.disable` with the resulting state.
+A record is deleted only if this deployment wrote it, no other ACTIVE deployment uses the hostname, and it still carries the ownership marker. If it cannot be deleted (real DNS switched off since, or the provider fails) the route is still removed and `errors` says the record was left. If the route itself cannot be removed, the request fails with 502 and the state does not change.
 
 ## Emergency disable-public
 
-`disable_all_public` queries deployments where access is `public` or `public_auth` and state is `ACTIVE`, calls `disable_deployment` on each, and returns the count. Deployments in other states are not touched by this endpoint, even though `disable_deployment` would allow APPLY_FAILED and VERIFICATION_FAILED. Audit: `emergency.disable_public` with the disabled count.
+`disable_all_public` disables every `public` or `public_auth` deployment in ACTIVE or VERIFICATION_FAILED. A failure on one does not stop the others.
+
+## Keeping a direct record current
+
+`app/workers/public_address.py` runs every 5 minutes. Only with real DNS on, a public entrypoint set and an ACTIVE direct public deployment that wrote a record, it looks up the network's public address and updates Gatehouse's own `A` record if it changed.
 
 ## Route file and revisions
 
 - Route file: `settings.gatehouse_traefik_dynamic_dir / ('gh-' + deployment.id + '.yml')` (`_dynamic_path`).
 - Revision directory: `settings.gatehouse_data_dir / 'revisions' / deployment.id` (`_revision_dir`), via `traefik.RevisionStore`.
 - Apply writes the file with `traefik.write_atomic` and stores the same YAML text with `store.save`, which returns the revision recorded on the deployment.
-- Rollback reads the previous revision with `store.previous(deployment.revision)` and restores it with `write_atomic`; a first-revision rollback deletes the file instead.
+- In file mode, rollback reads the previous revision with `store.previous(deployment.revision)` and restores it with `write_atomic`; a first-revision rollback deletes the file instead.
 - Disable deletes the file. No endpoint in these files deletes the revision directory.
 - A revision id is the first 12 hex characters of the SHA-256 of the text, so saving text identical to an earlier revision reuses that revision and does not append. History is a set of distinct configs, not a log: after config A, then B, then A again, there are two revisions, the deployment points at the first, and "previous" from there is nothing, so a rollback removes the file instead of returning to B.
 
@@ -134,5 +144,7 @@ State-guard failures surface as 409 with a `cannot ... from <state>` detail; the
 | Roll back a first-revision ACTIVE route removes the file and ends ROLLED_BACK | Live on the fixed image: route A (first revision, ACTIVE) returned 200 ROLLED_BACK, its file was removed, and route B's file stayed byte-identical. The same call returned 409 on the previous image | live |
 | Roll back a two-revision route restores revision 1 byte for byte | Local dev instance | integration (local) |
 | Invalid transitions return 409 for rollback and disable | Live on the fixed image: rollback and disable from ROLLED_BACK and from READY_FOR_APPROVAL returned 409 and the route files were unchanged; also run on a local dev instance | live, integration (local) |
-| Apply never writes DNS | No DNS call exists in `deploy.py` or `deployments.py`; `GATEHOUSE_LIVE_DNS` is 0 | code reading |
+| Apply writes no DNS with `GATEHOUSE_LIVE_DNS=0` | `_write_dns` returns first; the production host runs with 0 | code reading |
+| Cluster publishing, DNS write, verify and delete | Mock Kubernetes and DNS transports, local | integration (mock). NOT VERIFIED live |
+| Public approval needs the typed hostname; cancel | Local dev instance | integration (local) |
 | A written file is served by Traefik | Not verified: no Traefik on the production host consumes the data volume | NOT VERIFIED |

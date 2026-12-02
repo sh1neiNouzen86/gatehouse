@@ -31,6 +31,7 @@ Base URL in dev: `http://127.0.0.1:8787`. The web dev server proxies `/api` to i
 | POST | `/api/v1/dns-connections` | `{provider:"cloudflare"\|"porkbun"\|"namecheap"\|"route53"\|"digitalocean", label, credential}` (credential is write-only) | DnsConnection |
 | GET | `/api/v1/dns-connections` | | `[DnsConnection]` |
 | DELETE | `/api/v1/dns-connections/{id}` | revokes + deletes credential | `{"deleted":true}` |
+| GET | `/api/v1/dns-connections/{id}/zones` | lists the provider's zones; only when `GATEHOUSE_LIVE_DNS=1`, otherwise 409 `live_dns_disabled`; 409 `credential_unreadable`; 502 `provider_error` with no detail; at most 1000, sorted by name | `[{id,name}]` |
 | POST | `/api/v1/domains` | `{zone, dns_connection_id}` | Domain |
 | GET | `/api/v1/domains` | | `[Domain]` |
 | POST | `/api/v1/deployments` | `{service_id, domain_id, subdomain, ingress:"tailscale"\|"tunnel"\|"direct", access:"private"\|"public"\|"public_auth"}` | Deployment (state `DRAFT`); 422 if service classification is `sensitive` |
@@ -38,11 +39,14 @@ Base URL in dev: `http://127.0.0.1:8787`. The web dev server proxies `/api` to i
 | GET | `/api/v1/deployments/{id}` | | Deployment |
 | GET | `/api/v1/deployments/{id}/preview` | read-only dry run, changes nothing | Preview |
 | POST | `/api/v1/deployments/{id}/validate` | DRAFT to VALIDATING to READY_FOR_APPROVAL or VALIDATION_FAILED | Deployment |
-| POST | `/api/v1/deployments/{id}/approve` | `{approved_by, reviewed?:bool}` only from READY_FOR_APPROVAL; `reviewed:true` required when classification is `unknown` | Deployment (`APPROVED`) |
-| POST | `/api/v1/deployments/{id}/apply` | only from APPROVED: APPLYING, VERIFYING, ACTIVE (or APPLY_FAILED / VERIFICATION_FAILED). Writes the Traefik dynamic file; DNS step is skipped unless `GATEHOUSE_LIVE_DNS=1` | Deployment |
-| POST | `/api/v1/deployments/{id}/rollback` | only from ACTIVE, APPLY_FAILED or VERIFICATION_FAILED. Restores the previous revision; a route that has only its first revision has nothing to restore, so its file is removed. State ROLLED_BACK. Any other state is 409 | Deployment |
-| POST | `/api/v1/deployments/{id}/disable` | only from ACTIVE, APPLY_FAILED or VERIFICATION_FAILED, else 409. Removes that route's file, state DISABLED | Deployment |
-| POST | `/api/v1/emergency/disable-public` | disables every public route | `{"disabled":n}` |
+| POST | `/api/v1/deployments/{id}/approve` | `{approved_by, reviewed?:bool, confirm_hostname?}` only from READY_FOR_APPROVAL; `reviewed:true` required when classification is `unknown`; a `public` or `public_auth` deployment needs `confirm_hostname` equal to its hostname, else 422 | Deployment (`APPROVED`) |
+| POST | `/api/v1/deployments/{id}/cancel` | only from DRAFT, VALIDATION_FAILED, READY_FOR_APPROVAL or APPROVED, else 409. Touches no route or record. State CANCELLED, which is final | Deployment |
+| POST | `/api/v1/deployments/{id}/apply` | only from APPROVED: APPLYING, VERIFYING, ACTIVE (or APPLY_FAILED / VERIFICATION_FAILED). Publishes the route (a Traefik dynamic file, or for a public `direct` deployment with `GATEHOUSE_PUBLIC_ENTRYPOINT` set, objects in Gatehouse's own Kubernetes namespace), then, only with `GATEHOUSE_LIVE_DNS=1`, writes and verifies the DNS record. If the record fails, the route is removed again | Deployment |
+| POST | `/api/v1/deployments/{id}/rollback` | only from ACTIVE, APPLY_FAILED or VERIFICATION_FAILED. Restores the previous file revision; a route that has only its first revision has nothing to restore, so it is removed, and a public cluster route is always removed. A DNS record this deployment wrote is deleted when its route is removed (a note in `errors` says so if it could not be). State ROLLED_BACK. Any other state is 409; 502 if the route could not be taken down, state unchanged | Deployment |
+| POST | `/api/v1/deployments/{id}/disable` | only from ACTIVE, APPLY_FAILED or VERIFICATION_FAILED, else 409. Removes that route and the DNS record it wrote, state DISABLED; 502 if the route could not be taken down | Deployment |
+| POST | `/api/v1/emergency/disable-public` | disables every public route | `{"disabled":n}`, plus `"failed":m` if any route could not be removed |
+| GET | `/api/v1/public-auth` | whether a sign-in for `public_auth` routes is stored | `{configured,username}` |
+| PUT | `/api/v1/public-auth` | `{username, password}`: username `[A-Za-z0-9._-]` up to 64, password 12 to 72 bytes. Only a bcrypt hash is stored; in the cluster it is written to Gatehouse's own sign-in Secret; 502 `cluster_write_failed` | `{configured,username}` |
 | GET | `/api/v1/audit` | query `?limit=100` (1 to 1000, else 422) newest first | `[AuditEvent]` |
 | POST | `/api/v1/nodes/sync-tailscale` | read-only: imports tailnet devices as `discovery_only` nodes, updates `os`, `tailscale_ip`, `status` of existing ones | `{"created":n,"updated":n}` |
 | POST | `/api/v1/dns-connections/{id}/validate` | contacts the provider only when `GATEHOUSE_LIVE_DNS=1`, otherwise 409 `live_dns_disabled` | DnsConnection |
@@ -57,6 +61,7 @@ Base URL in dev: `http://127.0.0.1:8787`. The web dev server proxies `/api` to i
 - **Deployment**: `{id, service_id, service_name, hostname, ingress, access, state, errors:[string], revision, created_at, updated_at}`
   - states: `DRAFT VALIDATING READY_FOR_APPROVAL APPROVED APPLYING VERIFYING ACTIVE`, failures `VALIDATION_FAILED APPLY_FAILED VERIFICATION_FAILED ROLLED_BACK DISABLED`
   - A background worker never moves a deployment to APPROVED. Only `POST .../approve` does.
+  - `CANCELLED` is final.
 - **Preview**: `{service, backend, hostname, dns_provider, dns_changes:[{action,type,name,content}], ingress, tls, access, status, traefik_yaml, conflicts:[{kind,hostname,route_ids,detail}], checks:[{name,ok,detail}]}`
 - **AuditEvent**: `{id, at, actor, action, target_type, target_id, detail}` where `detail` is a redacted JSON **object** (for example `{"hostname":"a.example.com"}`), never a string
 
@@ -77,7 +82,7 @@ Python import roots are listed in `pyproject.toml` (`pythonpath`). Shared types:
 - Providers never log or return credentials. Records created by Gatehouse carry `OWNER_MARKER` in the comment (or in a TXT companion where the provider has no comments), and only owned records may be updated or deleted.
 
 ## Settings (environment)
-`GATEHOUSE_API_TOKEN` (required), `GATEHOUSE_AGENT_TOKEN`, `GATEHOUSE_SECRET_KEY`, `GATEHOUSE_DATA_DIR`, `GATEHOUSE_DATABASE_URL`, `GATEHOUSE_TRAEFIK_DYNAMIC_DIR`, `GATEHOUSE_TRAEFIK_ACCESS_LOG` (Traefik JSON access log path; empty disables traffic ingestion), `GATEHOUSE_LIVE_DNS` (default 0), `GATEHOUSE_PROXY_ADDRESS` (what DNS records point at, the proxy host's Tailscale IP for private routes), `GATEHOUSE_WEB_DIR` (built web app; when set the API serves the UI itself), `GATEHOUSE_HEALTH_INTERVAL` (seconds between service health and node-heartbeat checks, 0 turns them off), `GATEHOUSE_CLOUDFLARED_CONFIG` (path to a cloudflared `config.yml`, read-only).
+`GATEHOUSE_API_TOKEN` (required), `GATEHOUSE_AGENT_TOKEN`, `GATEHOUSE_SECRET_KEY`, `GATEHOUSE_DATA_DIR`, `GATEHOUSE_DATABASE_URL`, `GATEHOUSE_TRAEFIK_DYNAMIC_DIR`, `GATEHOUSE_TRAEFIK_ACCESS_LOG` (Traefik JSON access log path; empty disables traffic ingestion), `GATEHOUSE_LIVE_DNS` (default 0), `GATEHOUSE_PROXY_ADDRESS` (what DNS records point at, the proxy host's Tailscale IP for private routes), `GATEHOUSE_PUBLIC_ENTRYPOINT` and `GATEHOUSE_PUBLIC_CERT_RESOLVER` (an existing internet-facing Traefik entrypoint and certificate resolver in the cluster; empty entrypoint turns the Kubernetes publisher off), `GATEHOUSE_PUBLIC_ADDRESS` (address for direct public records, empty detects it), `GATEHOUSE_TUNNEL_TARGET` (CNAME target for tunnel hostnames), `GATEHOUSE_BASIC_AUTH_SECRET`, `GATEHOUSE_WEB_DIR` (built web app; when set the API serves the UI itself), `GATEHOUSE_HEALTH_INTERVAL` (seconds between service health and node-heartbeat checks, 0 turns them off), `GATEHOUSE_CLOUDFLARED_CONFIG` (path to a cloudflared `config.yml`, read-only).
 
 ## Monitoring (self-built, Prometheus-compatible)
 

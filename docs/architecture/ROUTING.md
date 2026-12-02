@@ -39,12 +39,21 @@ Any other `access` value makes the generator raise (`invalid access`); it never 
 
 ## Ingress
 
-`ingress` (`tailscale`, `tunnel`, `direct`) is stored on the deployment and copied into `RouteSpec`, but **the generator does not read it**: all three produce the same file. It only changes the preview:
-
-- `tunnel`: the preview adds the check "tunnel route" and proposes no DNS change. The owner adds the hostname to the existing tunnel by hand; Gatehouse never writes to it.
-- `tailscale` and `direct`: the preview proposes one DNS change, an `A` record for the hostname pointing at `GATEHOUSE_PROXY_ADDRESS`, and adds the check "proxy address configured". An empty address fails that check, which blocks approval.
+`ingress` (`tailscale`, `tunnel`, `direct`) decides which DNS record is proposed and written (`DEPLOYMENT_LIFECYCLE.md`) and, for public `direct` deployments, where the route goes. The Traefik file itself is the same for all three.
 
 Nothing stops `public` access with `tailscale` ingress. The API accepts it, and the record would point at a tailnet address.
+
+## Public routes in a Kubernetes cluster
+
+With `GATEHOUSE_PUBLIC_ENTRYPOINT` set, a public `direct` deployment is published as objects in Gatehouse's own namespace instead of a file (`apps/api/app/publish_k8s.py`):
+
+| Object | Purpose |
+|---|---|
+| Service (no selector) and Endpoints | point at the backend IPv4 address and port; loopback and link-local are refused |
+| Middleware `basicAuth` (`public_auth` only) | users from the Secret `gatehouse-public-auth`; the header is removed before the backend |
+| IngressRoute | `Host(...)` on exactly the configured entrypoint, TLS with `GATEHOUSE_PUBLIC_CERT_RESOLVER` |
+
+All are named `gh-<deployment-id>` and labelled `app.kubernetes.io/managed-by=gatehouse`; Gatehouse refuses to change or delete an object without that label, and discovery skips them. The IngressRoute is applied last and deleted first. The cluster's own Traefik, its entrypoints, certificate resolver and TLS options belong to whoever runs the cluster: Gatehouse does not read or change them.
 
 ## Entry points and TLS
 
@@ -92,6 +101,8 @@ Conflict detection only knows other Gatehouse deployments in those two states. I
 | Rollback of a first revision removes only that route's file | Live on the production pod with another route active: its file stayed byte-identical | live |
 | Rollback of a second revision restores revision 1 byte for byte | Local dev instance only; no production deployment has two revisions | integration (local) |
 | Traefik loads these files and serves the route | Not run: no Traefik consumes the data volume on the production host | NOT VERIFIED |
+| Cluster objects are built, applied, read back and deleted | Mock Kubernetes API, local | integration (mock). NOT VERIFIED live |
+| The cluster's Traefik serves a published route and enforces the sign-in | Not run | NOT VERIFIED |
 | `private` blocks a non-tailnet client, allows a tailnet client | Not run | NOT VERIFIED |
 | A certificate is issued for a generated route | Not run; see the open decision above | NOT VERIFIED |
 | Shared middleware names across files are tolerated by Traefik | Not run | NOT VERIFIED |

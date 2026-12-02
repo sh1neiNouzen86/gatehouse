@@ -27,7 +27,8 @@ The marker lives in the record's `comment` field, so ownership is per record. A 
 ## Not handled
 
 - `create_record` does not check for an existing record with the same name and type, so it can create a duplicate; Cloudflare may reject some of these itself.
-- `proxied` is passed through as given; the adapter does not decide it.
+- `proxied` is passed through as given; the adapter does not decide it. Apply asks for proxied records for `direct` and `tunnel` deployments and unproxied ones for tailnet routes.
+- Zone settings (SSL mode, Authenticated Origin Pulls, Always HTTPS, minimum TLS) are never read or changed.
 
 ## Verification
 

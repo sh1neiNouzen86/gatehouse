@@ -7,9 +7,10 @@ Five adapters live in `packages/dns-providers/gatehouse_dns/`. All implement the
 ## What the API does with them today
 
 - Adding a connection stores the credential Fernet-encrypted (`app/security.py`) and returns only the last four characters (`credential_hint`).
-- `POST /api/v1/dns-connections/{id}/validate` is the only call that contacts a provider, and only when `GATEHOUSE_LIVE_DNS=1`; otherwise it answers 409 `live_dns_disabled` without any network traffic.
-- Applying a deployment writes Traefik files only. Creating, verifying or deleting DNS records through the adapters is **not wired to any endpoint**: the preview shows the record that would be created and nothing more. Acceptance item 7 (create and verify an approved record) is therefore not met: the adapter methods exist and are mock-tested, but no endpoint calls them, so even with credentials nothing could be demonstrated.
-- Listing zones through an adapter is not exposed either: the Domains page takes a typed zone name. Acceptance item 5 is therefore only partly met: a typed zone appears in the GUI and can be selected for a deployment, but no zone is ever fetched from a provider.
+- Nothing contacts a provider unless `GATEHOUSE_LIVE_DNS=1`. With it off, validate and zone listing answer 409 `live_dns_disabled` and apply writes no record.
+- `POST /api/v1/dns-connections/{id}/validate` checks the credential; `GET /api/v1/dns-connections/{id}/zones` lists zones, and the DNS page can copy one into the domain form.
+- Apply writes and verifies the record of an approved deployment; rollback and disable delete the record that deployment wrote (`apps/api/app/dns_records.py`, `DEPLOYMENT_LIFECYCLE.md`). An existing record of that name that Gatehouse did not create is never changed: apply fails instead.
+- All of this has run against mock transports only. Acceptance items 5 and 7 are implemented and NOT VERIFIED live.
 
 ## Shared behaviour (`base.py`)
 

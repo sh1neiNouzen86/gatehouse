@@ -17,7 +17,8 @@ scripts/dev.sh        # API on 127.0.0.1:8787, web UI on 127.0.0.1:5173
 ## Safety model
 
 - Every service starts **private**. Nothing is published, and no DNS record, tunnel or firewall rule changes, without an explicit approval step. Apply is only possible after approval.
-- The API does not write DNS records today. Applying a deployment only writes Traefik files; the DNS changes are shown in the preview. The only provider call is credential validation, and that needs `GATEHOUSE_LIVE_DNS=1`.
+- Nothing contacts a DNS provider unless `GATEHOUSE_LIVE_DNS=1`. With it on, applying an approved deployment writes and verifies that hostname's record, and rollback or disable deletes it. Records Gatehouse did not create are never changed.
+- Approving a public route needs the hostname typed, checked by the server. A public route in a cluster is published only when a public entrypoint is configured, and `public_auth` puts a username and password in front of it (stored only as a hash).
 - Sensitive ports and services (databases, SSH, RDP, admin panels, and so on) cannot be deployed.
 - The existing Cloudflare tunnel (`existing-tunnel`) is only read, never modified.
 - DNS credentials are encrypted at rest and are never returned by the API or written to logs or the audit trail.
@@ -46,6 +47,10 @@ Set in `.env` or the environment (see `.env.example`):
 | `GATEHOUSE_TRAEFIK_DYNAMIC_DIR` | `<data>/traefik/dynamic` | Where `gh-` Traefik files are written |
 | `GATEHOUSE_LIVE_DNS` | `0` | Allow real DNS changes (after approval) |
 | `GATEHOUSE_PROXY_ADDRESS` | empty | Address DNS records point at (the proxy host's Tailscale IP) |
+| `GATEHOUSE_PUBLIC_ENTRYPOINT` | empty | Existing internet-facing Traefik entrypoint in the cluster; empty turns public cluster publishing off |
+| `GATEHOUSE_PUBLIC_CERT_RESOLVER` | empty | Certificate resolver for public hostnames |
+| `GATEHOUSE_PUBLIC_ADDRESS` | empty | Address public direct records point at; empty detects it |
+| `GATEHOUSE_TUNNEL_TARGET` | empty | CNAME target for tunnel hostnames |
 | `GATEHOUSE_WEB_DIR` | unset | Built UI directory to serve |
 | `GATEHOUSE_HEALTH_INTERVAL` | `30` | Seconds between probes; `0` turns the loops off |
 | `GATEHOUSE_RETENTION_HOURS` | `24` | How long probe samples, spans and traffic are kept |
@@ -77,10 +82,9 @@ Access-log ingestion starts at the end of the log when the API starts, so traffi
 
 ## Limitations
 
-- DNS adapters: Cloudflare and Porkbun are exercised against mocks only. Namecheap, DigitalOcean and Route 53 have no saved tests; Route 53 request signing matched one published AWS example and has never signed a real request. Nothing has been run against a real provider. The API never creates, verifies or deletes a DNS record and never lists a provider's zones: zones are typed in. Details per provider: `docs/providers/`.
+- DNS adapters: Cloudflare and Porkbun are exercised against mocks only. Namecheap, DigitalOcean and Route 53 have no saved tests; Route 53 request signing matched one published AWS example and has never signed a real request. Zone listing and record create, verify and delete through the API have run against mock transports only: nothing has been run against a real provider. Details per provider: `docs/providers/`.
 - DNS ownership marker: the Cloudflare, Porkbun, DigitalOcean and Route 53 adapters refuse to change records they did not create (Route 53 uses a companion `_gatehouse.` TXT record; checked once against a mock transport, no saved test, never against AWS). Namecheap writes are disabled in code (its setHosts call replaces the whole host list and there is no ownership marker); it can still list zones and validate credentials.
-- No Traefik has served a generated file, no certificate has been issued, and no public route exists. Private hostnames probably cannot get a certificate with the shipped HTTP-01 challenge (`docs/DECISIONS.md` item 8). The certificate probe and the tunnel hostname check are libraries that nothing calls yet.
+- No Traefik has served a generated file or a published cluster route, no certificate has been issued, and no public route exists. The cluster publisher has run against a mock Kubernetes API only. Private hostnames probably cannot get a certificate with the shipped HTTP-01 challenge (`docs/DECISIONS.md` item 8). The certificate probe and the tunnel hostname check are libraries that nothing calls yet.
 - The existing `existing-tunnel` could not be inspected: it runs as a token-based Windows service with no local `config.yml` for Gatehouse to read. Gatehouse has no code path that writes to it, and the tunnel's resources were unchanged across this work.
-- Agent-discovered services are all `tcp`, which the HTTP router cannot serve, so none can be published yet.
-- A deployment in READY_FOR_APPROVAL cannot be cancelled, and the typed-hostname confirmation for public routes is enforced by the UI only.
+- Agents detect HTTP and HTTPS on their own host, but a node first created by a heartbeat has no address, so its services cannot be published until the node is registered with one.
 - The suite is deliberately small (14 tests: 13 Python, 1 web). Most checks reported in `docs/security/THREAT_MODEL.md` were run inline and are not in the suite.
