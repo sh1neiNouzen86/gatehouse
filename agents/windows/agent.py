@@ -13,6 +13,7 @@ from gatehouse_discovery.detect import detect_protocol
 from gatehouse_discovery.docker import collect_docker
 from gatehouse_discovery.inventory import build_inventory
 from gatehouse_discovery.listeners import Listener
+from gatehouse_discovery.tailscale import self_tailnet_ip
 
 POWERSHELL_COMMAND = ['powershell', '-NoProfile', '-Command', 'Get-NetTCPConnection -State Listen | Select-Object LocalAddress,LocalPort,OwningProcess | ConvertTo-Json']
 
@@ -73,7 +74,7 @@ def run_cycle(base_url: str, token: str, node_name: str) -> dict:
     accepted = None
     if token:
         try:
-            result = send_heartbeat(base_url, token, node_name, inventory)
+            result = send_heartbeat(base_url, token, node_name, inventory, tailscale_ip=self_tailnet_ip())
             accepted = result.get('accepted')
         except Exception as exc:
             warnings.append('heartbeat failed: ' + str(exc))

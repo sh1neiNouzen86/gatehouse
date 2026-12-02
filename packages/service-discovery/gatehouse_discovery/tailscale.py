@@ -53,3 +53,14 @@ def collect_tailnet() -> tuple[list[TailNode], str | None]:
         return parse_tailscale_status(result.stdout), None
     except ValueError as exc:
         return [], 'tailscale status output was not valid JSON: ' + str(exc)
+
+
+def self_tailnet_ip() -> str | None:
+    """This machine's tailnet IPv4 address, or None when Tailscale is not there to ask."""
+    try:
+        result = subprocess.run(['tailscale', 'ip', '-4'], capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    return next((line.strip() for line in result.stdout.splitlines() if line.strip()), None)

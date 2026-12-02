@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
@@ -13,6 +14,16 @@ from app.schemas import HeartbeatRequest
 from app.security import require_agent_token
 
 router = APIRouter()
+_TAILNET = ipaddress.ip_network('100.64.0.0/10')
+
+
+def _tailnet_ip(value):
+    """An agent may only tell us a tailnet address: it cannot point a node's services anywhere else."""
+    try:
+        address = ipaddress.ip_address((value or '').strip())
+    except ValueError:
+        return None
+    return str(address) if address.version == 4 and address in _TAILNET else None
 
 
 @router.post('/agent/heartbeat', dependencies=[Depends(require_agent_token)])
@@ -27,6 +38,13 @@ def heartbeat(payload: HeartbeatRequest, db: Session = Depends(get_db)):
     else:
         node.status = 'online'
         node.last_heartbeat = now
+        db.commit()
+    reported = _tailnet_ip(payload.tailscale_ip)
+    if reported and not node.tailscale_ip:
+        # Only ever fills a gap: an address the owner registered is never replaced.
+        node.tailscale_ip = reported
+        for orphan in db.query(Service).filter(Service.node_id == node.id, Service.address == '').all():
+            orphan.address = node.address or reported
         db.commit()
     accepted = 0
     for item in payload.services:

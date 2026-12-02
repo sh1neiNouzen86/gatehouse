@@ -181,6 +181,7 @@ class HeartbeatService(BaseModel):
 
 class HeartbeatRequest(BaseModel):
     node_name: str = _NAME
+    tailscale_ip: str | None = Field(default=None, max_length=64)
     services: list[HeartbeatService] = Field(default_factory=list, max_length=2000)
 
 
