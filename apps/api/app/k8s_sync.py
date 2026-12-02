@@ -44,8 +44,10 @@ def sync_services(db: Session, items: list[K8sService]) -> dict:
             row.address = item.cluster_ip
             row.port = item.port
             row.protocol = item.protocol
+    # A list cut off at MAX_SERVICES proves nothing about the services it left out: archive only from a complete list.
+    complete = len(items) <= MAX_SERVICES
     for name, row in existing.items():
-        if name not in seen and not row.archived:
+        if complete and name not in seen and not row.archived:
             row.archived = True  # gone from the cluster: hide it, keep the history
             archived += 1
     db.commit()

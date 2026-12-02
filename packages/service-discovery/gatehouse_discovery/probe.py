@@ -8,7 +8,6 @@ from urllib.parse import urlparse
 import httpx
 
 DEFAULT_ALLOW: list[str] = ['127.0.0.0/8', '100.64.0.0/10']
-BLOCKED_NETWORK = ipaddress.ip_network('169.254.0.0/16')
 
 
 @dataclass(frozen=True)
@@ -67,8 +66,10 @@ def probe_http(url: str, allow: list[str] | None = None, transport=None) -> Prob
         return ProbeResult(allowed=False, reason='refused: host could not be resolved')
     networks = _networks(allow)
     for ip in ips:
-        if ip.version == 4 and ip in BLOCKED_NETWORK:
-            return ProbeResult(allowed=False, reason='refused: link-local address 169.254.0.0/16')
+        if ip.version == 6 and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if ip.is_link_local:
+            return ProbeResult(allowed=False, reason='refused: link-local address')
         if not any(ip in network for network in networks):
             return ProbeResult(allowed=False, reason='refused: host is outside allowed networks')
     try:

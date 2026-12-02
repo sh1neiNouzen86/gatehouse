@@ -7,8 +7,6 @@ import time
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
-BLOCKED_NETWORK = ipaddress.ip_network('169.254.0.0/16')
-
 
 @dataclass(frozen=True)
 class ProbeTiming:
@@ -73,6 +71,13 @@ def _resolve(host: str) -> list:
     return ips
 
 
+def _unmap(ip):
+    """An IPv4-mapped IPv6 address (::ffff:a.b.c.d) is checked, and connected to, as the IPv4 address it wraps."""
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    return ip
+
+
 def _probe_tcp(ip: str, port: int, timeout: float) -> ProbeTiming:
     start = time.monotonic()
     try:
@@ -94,13 +99,13 @@ def probe_with_timing(url: str, allow: list[str], timeout: float = 5.0) -> Probe
     host = parsed.hostname or ''
     if not host:
         return ProbeTiming(allowed=False, up=False, error='refused: no host in URL')
-    ips = _resolve(host)
+    ips = [_unmap(ip) for ip in _resolve(host)]
     if not ips:
         return ProbeTiming(allowed=False, up=False, error='refused: host could not be resolved')
     networks = _networks(allow)
     for ip in ips:
-        if ip.version == 4 and ip in BLOCKED_NETWORK:
-            return ProbeTiming(allowed=False, up=False, error='refused: link-local address 169.254.0.0/16')
+        if ip.is_link_local:
+            return ProbeTiming(allowed=False, up=False, error='refused: link-local address')
         if not any(ip in network for network in networks):
             return ProbeTiming(allowed=False, up=False, error='refused: host is outside allowed networks')
     ip = ips[0]

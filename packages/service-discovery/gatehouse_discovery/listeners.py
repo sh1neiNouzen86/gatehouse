@@ -34,7 +34,7 @@ def parse_ss(text: str) -> list[Listener]:
         for part in parts[4:]:
             if part.startswith('users:(('):
                 q = chr(34)
-                process = part[len('users:(('):].split(',')[0].strip(q)
+                process = part[len('users:(('):].split(',')[0].strip(q) or 'unknown'
                 break
         listeners.append(Listener(address=address, port=port, process=process))
     return listeners

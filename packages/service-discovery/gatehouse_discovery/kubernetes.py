@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import ssl
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
@@ -15,6 +16,8 @@ SA_DIR = '/var/run/secrets/kubernetes.io/serviceaccount'
 SKIP_NAMESPACES = ('kube-system', 'kube-public', 'kube-node-lease')
 HTTP_PORTS = {80, 3000, 5000, 8000, 8008, 8080, 8081, 8888, 9000}
 HTTPS_PORTS = {443, 8443}
+PAGE_SIZE = 500
+MAX_PAGES = 20
 
 
 @dataclass(frozen=True)
@@ -69,7 +72,16 @@ def list_services(timeout: float = 10.0) -> list[K8sService]:
         token = handle.read().strip()
     context = ssl.create_default_context(cafile=ca_path if os.path.isfile(ca_path) else None)
     hostport = '[' + host + ']' if ':' in host else host
-    request = urllib.request.Request('https://' + hostport + ':' + port + '/api/v1/services?limit=1000', headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/json'})
-    with urllib.request.urlopen(request, timeout=timeout, context=context) as response:  # noqa: S310 - fixed in-cluster https URL
-        payload = json.loads(response.read(8 * 1024 * 1024))
-    return parse_services(payload)
+    base = 'https://' + hostport + ':' + port + '/api/v1/services?limit=' + str(PAGE_SIZE)
+    items: list = []
+    cont = ''
+    for _ in range(MAX_PAGES):
+        url = base + ('&continue=' + urllib.parse.quote(cont, safe='') if cont else '')
+        request = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/json'})
+        with urllib.request.urlopen(request, timeout=timeout, context=context) as response:  # noqa: S310 - fixed in-cluster https URL
+            payload = json.loads(response.read(8 * 1024 * 1024))
+        items.extend((payload or {}).get('items') or [])
+        cont = ((payload or {}).get('metadata') or {}).get('continue') or ''
+        if not cont:
+            return parse_services({'items': items})
+    raise OSError('too many pages of services')
