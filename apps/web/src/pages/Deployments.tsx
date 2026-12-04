@@ -8,10 +8,17 @@ const REVERSIBLE = ['ACTIVE', 'APPLY_FAILED', 'VERIFICATION_FAILED']
 // States from which the API allows cancel (ALLOWED_TRANSITIONS in apps/api/app/deploy.py).
 const CANCELLABLE = ['DRAFT', 'VALIDATION_FAILED', 'READY_FOR_APPROVAL', 'APPROVED']
 
+// States that no longer hold a hostname (_ENDED in apps/api/app/api/deployments.py).
+const ENDED = ['DISABLED', 'CANCELLED', 'ROLLED_BACK']
+
 export default function Deployments() {
   const list = useApi(() => api.listDeployments(), [])
   const [error, setError] = useState<ApiError | null>(null)
   const [busy, setBusy] = useState(false)
+  const [history, setHistory] = useState(false)
+  // Ended deployments (switched away, disabled, cancelled) are history: by default show only what holds a hostname now.
+  const ended = (list.data ?? []).filter((d) => ENDED.includes(d.state)).length
+  const rows = history ? [...(list.data ?? [])].reverse() : (list.data ?? []).filter((d) => !ENDED.includes(d.state))
   const run = async (fn: () => Promise<unknown>) => {
     setError(null); setBusy(true)
     try { await fn(); await list.reload() } catch (err) { setError(err instanceof ApiError ? err : new ApiError('error', String(err), 0)) } finally { setBusy(false) }
@@ -19,15 +26,16 @@ export default function Deployments() {
   return (
     <div>
       <PageTitle title='Deployments'>
+        <button type='button' className={btnGhostCls} onClick={() => setHistory(!history)} disabled={!ended}>{history ? 'Current only' : 'Show history (' + ended + ')'}</button>
         <button type='button' className={btnDangerCls} disabled={busy} onClick={() => { if (window.confirm('Disable all public routes?')) run(() => api.emergencyDisablePublic()) }}>Disable all public routes</button>
       </PageTitle>
       {error ? <div className='mb-4'><ErrorBox error={error} /></div> : null}
-      {list.loading ? <Loading /> : list.error ? <ErrorBox error={list.error} onRetry={list.reload} /> : !list.data?.length ? <EmptyState>No deployments yet</EmptyState> : (
+      {list.loading ? <Loading /> : list.error ? <ErrorBox error={list.error} onRetry={list.reload} /> : !rows.length ? <EmptyState>{list.data?.length ? 'No current deployments' : 'No deployments yet'}</EmptyState> : (
         <div className={cardCls + ' overflow-hidden'}>
           <table className='w-full text-sm'>
             <thead><tr className='border-b border-slate-800 text-left text-[13px] text-ink-3'><th className='h-10 px-4'>Service</th><th className='px-4'>Hostname</th><th className='px-4'>Ingress</th><th className='px-4'>Access</th><th className='px-4'>State</th><th className='px-4'>Errors</th><th className='px-4'>Actions</th></tr></thead>
             <tbody>
-              {list.data.map((d) => {
+              {rows.map((d) => {
                 const reversible = REVERSIBLE.includes(d.state)
                 const cancellable = CANCELLABLE.includes(d.state)
                 return (

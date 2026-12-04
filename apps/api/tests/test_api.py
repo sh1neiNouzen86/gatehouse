@@ -85,8 +85,14 @@ def test_deployment_needs_approval_and_only_writes_owned_files(client, tmp_path)
     assert client.post(f"/api/v1/deployments/{dep['id']}/apply").json()["state"] == "ACTIVE"
     assert path.read_text().startswith("# managed-by=gatehouse")
     assert "gh-private-only" in path.read_text()  # private routes carry the Tailscale allow-list
+    # One live deployment per hostname: a published one blocks a second, a stale draft gives way to a new one.
+    assert deploy(client, svc, dom, "whoami").status_code == 409
+    other = deploy(client, svc, dom, "other").json()
+    newer = deploy(client, svc, dom, "other").json()
+    assert client.get(f"/api/v1/deployments/{other['id']}").json()["state"] == "CANCELLED" and newer["state"] == "DRAFT"
     assert client.post(f"/api/v1/deployments/{dep['id']}/disable").json()["state"] == "DISABLED"
     assert not path.exists()
+    assert deploy(client, svc, dom, "whoami").status_code == 201  # free again once disabled
 
 
 def test_domain_switch_moves_every_active_route_make_before_break(client, tmp_path):

@@ -81,8 +81,11 @@ export default function Publish() {
           {domains.data?.map((d) => <option key={d.id} value={d.id}>{d.zone}</option>)}
         </select>
         <input className={inputCls} value={subdomain} onChange={(e) => setSubdomain(e.target.value)} placeholder='Subdomain' required />
-        <select className={inputCls} value={ingress} onChange={(e) => setIngress(e.target.value)}><option value='tailscale'>tailscale</option><option value='tunnel'>tunnel</option><option value='direct'>direct</option></select>
-        <select className={inputCls} value={access} onChange={(e) => setAccess(e.target.value)}><option value='private'>private</option><option value='public'>public</option><option value='public_auth'>public_auth</option></select>
+        {/* Access first: it decides which ingress can work (Tailscale is private only; a tunnel is always public). */}
+        <select aria-label='Access' className={inputCls} value={access} onChange={(e) => { setAccess(e.target.value); setIngress(e.target.value === 'private' ? 'tailscale' : 'direct') }}><option value='private'>private</option><option value='public'>public</option><option value='public_auth'>public_auth</option></select>
+        <select aria-label='Ingress' className={inputCls} value={ingress} onChange={(e) => setIngress(e.target.value)}>
+          {access === 'private' ? <option value='tailscale'>tailscale</option> : <><option value='direct'>direct (router port 443)</option><option value='tunnel'>tunnel</option></>}
+        </select>
         <div><button type='submit' className={btnCls} disabled={busy}>{busy ? 'Working' : 'Create draft'}</button></div>
       </form>
       {access === 'public_auth' ? <div className='mt-4 max-w-2xl'><PublicAuthForm /></div> : null}

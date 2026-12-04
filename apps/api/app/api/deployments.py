@@ -24,6 +24,23 @@ class DomainSwitchRequest(BaseModel):
     confirm_zone: str = Field(max_length=253)  # the target zone, typed: every route on the old domain moves
 
 
+# One live deployment per hostname. A draft that was never applied gives way to a newer one for the same name;
+# anything approved or published must be disabled first.
+_PRE_APPLY = ('DRAFT', 'VALIDATION_FAILED', 'READY_FOR_APPROVAL')
+_ENDED = ('DISABLED', 'CANCELLED', 'ROLLED_BACK')
+
+
+def _claim_hostname(db, hostname, actor):
+    """Cancel unapplied drafts on hostname; return the deployment that still holds it (published or in flight), if any."""
+    for other in db.query(Deployment).filter(Deployment.hostname == hostname, Deployment.state.notin_(_ENDED)).all():
+        if other.state not in _PRE_APPLY:
+            return other
+        transition(other, 'CANCELLED')
+        db.commit()
+        audit.record(db, actor, 'deployment.cancel', 'deployment', other.id, {'reason': 'superseded by a new deployment for ' + hostname})
+    return None
+
+
 def _get_deployment(db, deployment_id):
     deployment = db.query(Deployment).filter(Deployment.id == deployment_id).first()
     if deployment is None:
@@ -50,6 +67,9 @@ def create_deployment(payload: DeploymentCreate, db: Session = Depends(get_db)):
     if service.classification == 'sensitive' and payload.access != 'private':
         raise HTTPException(status_code=422, detail='a sensitive service can only be published privately')
     hostname = payload.subdomain.lower() + '.' + domain.zone.lower()
+    holder = _claim_hostname(db, hostname, 'api')
+    if holder is not None:
+        raise HTTPException(status_code=409, detail=hostname + ' is already ' + holder.state.lower() + ' (deployment ' + holder.id + '): disable it before publishing it again')
     deployment = Deployment(service_id=service.id, service_name=service.name, hostname=hostname, ingress=payload.ingress, access=payload.access, state='DRAFT', errors_json='[]')
     db.add(deployment)
     db.commit()
@@ -191,7 +211,7 @@ def switch_domain(domain_id: str, payload: DomainSwitchRequest, db: Session = De
         subdomain = old.hostname[: -(len(source.zone) + 1)]
         new_hostname = subdomain.lower() + '.' + target.zone.lower()
         entry = {'from': old.hostname, 'to': new_hostname, 'service': old.service_name}
-        clash = db.query(Deployment).filter(Deployment.hostname == new_hostname, Deployment.state.in_(('APPROVED', 'APPLYING', 'VERIFYING', 'ACTIVE'))).first()
+        clash = _claim_hostname(db, new_hostname, payload.approved_by)
         if clash is not None:
             failed.append({**entry, 'error': new_hostname + ' is already ' + clash.state})
             continue
