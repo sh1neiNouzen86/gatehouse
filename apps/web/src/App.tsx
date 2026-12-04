@@ -14,7 +14,7 @@ import DnsConnections from './pages/DnsConnections'
 import Audit from './pages/Audit'
 import Settings from './pages/Settings'
 import SignIn from './components/SignIn'
-import { UNAUTHORIZED_EVENT } from './api'
+import { UNAUTHORIZED_EVENT, basePath } from './api'
 import { oauthReturn } from './oauth'
 import type { OAuthReturn } from './oauth'
 
@@ -82,7 +82,7 @@ function AuthGate({ children }: { children: ReactNode }) {
 export default function App() {
   return (
     <AuthGate>
-    <BrowserRouter basename={import.meta.env.BASE_URL}>
+    <BrowserRouter basename={basePath()}>
       <div className='flex min-h-screen bg-page text-ink'>
         <aside className='sticky top-0 flex h-screen w-60 shrink-0 flex-col border-r border-slate-800 bg-deep px-4 py-5'>
           <div className='mb-6 flex h-8 items-center gap-2 px-2 text-ink'>

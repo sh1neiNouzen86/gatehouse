@@ -74,7 +74,13 @@ metadata:
   name: gatehouse-config
   namespace: gatehouse
 data:
-  GATEHOUSE_LIVE_DNS: '0'
+  GATEHOUSE_LIVE_DNS: '1'
+  GATEHOUSE_PRIVATE_DNS: '1'
+  # Private routes come in through `tailscale serve --tcp 443` -> 127.0.0.1:8445 -> Traefik websecure, so Traefik
+  # sees the Rancher host NAT address, never a 100.x one. The tailnet is the real gate (8445 is localhost-only).
+  GATEHOUSE_PRIVATE_ALLOW: '192.168.127.1/32,10.42.0.1/32,100.64.0.0/10'
+  # edge's default TLSOption demands Cloudflare origin-pull client certs; private routes need their own.
+  GATEHOUSE_PRIVATE_TLS_OPTION: own
   GATEHOUSE_HEALTH_INTERVAL: '30'
   GATEHOUSE_RETENTION_HOURS: '24'
   # Pod and service ranges of k3s / Rancher Desktop (10.42.0.0/16 and 10.43.0.0/16) so cluster services can be probed.

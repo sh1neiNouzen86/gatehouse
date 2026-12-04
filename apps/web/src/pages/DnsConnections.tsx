@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 import { ApiError, api, useApi } from '../api'
 import type { ProviderZone } from '../api'
 import { btnCls, btnGhostCls, Chip, EmptyState, ErrorBox, inputCls, Loading, PageTitle } from '../components/ui'
+import DomainSwitch from '../components/DomainSwitch'
 
 type CredentialField = { key: string; label: string; placeholder: string; secret?: boolean }
 const PROVIDERS: Record<string, { name: string; fields: CredentialField[]; hint: string }> = {
@@ -142,6 +143,8 @@ export default function DnsConnections() {
           </tbody>
         </table>
       )}
+      <h2 className='mb-2 mt-6 text-base font-medium text-slate-100'>Switch domain</h2>
+      {domains.data ? <DomainSwitch domains={domains.data} /> : null}
       <h2 className='mb-2 mt-6 text-base font-medium text-slate-100'>Add a domain</h2>
       <form onSubmit={submitDomain} className='grid max-w-2xl gap-2'>
         <input className={inputCls} value={zone} onChange={(e) => setZone(e.target.value)} placeholder='Zone, e.g. example.com' required />

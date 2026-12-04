@@ -89,6 +89,23 @@ def test_deployment_needs_approval_and_only_writes_owned_files(client, tmp_path)
     assert not path.exists()
 
 
+def test_domain_switch_moves_every_active_route_make_before_break(client, tmp_path):
+    svc, dom, dns = seed(client)
+    other = client.post("/api/v1/domains", json={"zone": "example.net", "dns_connection_id": dns.json()["id"]}).json()
+    dep = deploy(client, svc, dom, "app").json()
+    client.post(f"/api/v1/deployments/{dep['id']}/validate")
+    client.post(f"/api/v1/deployments/{dep['id']}/approve", json={"approved_by": "owner"})
+    assert client.post(f"/api/v1/deployments/{dep['id']}/apply").json()["state"] == "ACTIVE"
+    body = {"to_domain_id": other["id"], "approved_by": "owner", "confirm_zone": "example.com"}
+    assert client.post(f"/api/v1/domains/{dom['id']}/switch", json=body).status_code == 422  # wrong zone typed
+    result = client.post(f"/api/v1/domains/{dom['id']}/switch", json={**body, "confirm_zone": "example.net"}).json()
+    assert [(m["from"], m["to"]) for m in result["moved"]] == [("app.example.com", "app.example.net")] and result["failed"] == []
+    assert client.get(f"/api/v1/deployments/{dep['id']}").json()["state"] == "DISABLED"
+    assert not (tmp_path / "dynamic" / f"gh-{dep['id']}.yml").exists()
+    assert (tmp_path / "dynamic" / f"gh-{result['moved'][0]['new_id']}.yml").exists()
+    assert [d["hostname"] for d in client.get(f"/api/v1/domains/{other['id']}/routes").json()] == ["app.example.net"]
+
+
 def test_credentials_never_leak_in_responses_or_logs(client, caplog):
     with caplog.at_level(logging.DEBUG):
         _, _, dns = seed(client)

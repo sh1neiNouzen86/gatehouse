@@ -1,4 +1,4 @@
-import { api, setToken } from './api'
+import { api, basePath, setToken } from './api'
 
 // A random value that stays in this browser tab. The server only finishes a sign-in for the tab that started it.
 const KEY = 'gatehouse.oauth.key'
@@ -36,7 +36,7 @@ async function complete(): Promise<OAuthReturn> {
   try {
     const result = await api.oauthFinish({ ticket: match[2], browser_key: key })
     if (result.token) setToken(result.token)
-    if (result.linked) window.history.replaceState(null, '', import.meta.env.BASE_URL + 'settings')
+    if (result.linked) window.history.replaceState(null, '', basePath() + 'settings')
     return { linked: result.linked }
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'Sign-in failed.' }

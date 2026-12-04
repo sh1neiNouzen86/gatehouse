@@ -5,7 +5,7 @@ WORKDIR /app/apps/web
 COPY apps/web/package.json apps/web/package-lock.json ./
 RUN npm ci
 COPY apps/web ./
-ARG VITE_BASE_PATH=/gatehouse/
+ARG VITE_BASE_PATH=./
 RUN npm run build
 
 FROM python:3.13-slim

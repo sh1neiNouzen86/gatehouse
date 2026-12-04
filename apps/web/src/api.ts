@@ -23,6 +23,8 @@ export interface Node { id: string; name: string; os: 'linux' | 'windows' | 'oth
 export interface Service { id: string; name: string; node_id: string; node_name?: string | null; address?: string | null; port: number; protocol: 'http' | 'https' | 'tcp'; source: 'manual' | 'docker' | 'process' | 'tailscale' | 'kubernetes'; classification: Classification; classification_reason?: string | null; health: Health; exposure: Exposure; notes?: string | null; created_at: string }
 export interface DnsConnection { id: string; provider: string; label: string; credential_hint: string; status: 'unvalidated' | 'valid' | 'invalid'; created_at: string }
 export interface Domain { id: string; zone: string; dns_connection_id: string; provider?: string | null; created_at: string }
+export interface DomainSwitchMove { from: string; to: string; service: string; error?: string }
+export interface DomainSwitchResult { from: string; to: string; moved: DomainSwitchMove[]; failed: DomainSwitchMove[] }
 export interface ProviderZone { id: string; name: string }
 export interface Deployment { id: string; service_id: string; service_name?: string | null; hostname?: string | null; ingress: Ingress; access: Access; state: string; errors: string[]; revision?: string | null; created_at: string; updated_at: string }
 export interface DnsChange { action: string; type: string; name: string; content: string }
@@ -45,6 +47,14 @@ export interface Identity { id: string; provider_id: string; display: string }
 export interface Me { via: 'api_token' | 'password' | 'oauth'; username: string | null; providers: ProviderDetail[]; identities: Identity[]; redirect_uri: string }
 export interface Session { token: string; expires_at: string }
 export interface OAuthResult { token?: string; linked?: string }
+
+// Where Gatehouse is mounted (e.g. '/' on its own domain, '/gatehouse/' behind a path prefix). The server writes
+// a <base href> into index.html from the proxy's X-Forwarded-Prefix, so one build works at any prefix.
+export function basePath(): string {
+  if (typeof document === 'undefined') return '/'
+  const path = new URL(document.baseURI).pathname
+  return path.endsWith('/') ? path : path + '/'
+}
 
 const TOKEN_KEY = 'gatehouse.token'
 export const UNAUTHORIZED_EVENT = 'gatehouse:unauthorized'
@@ -71,7 +81,7 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response
   const token = getToken()
   try {
-    res = await fetch(import.meta.env.BASE_URL + path.slice(1), {
+    res = await fetch(basePath() + path.slice(1), {
       ...init,
       headers: { ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(init?.headers ?? {}) },
     })
@@ -115,6 +125,8 @@ export const api = {
   listProviderZones: (id: string, readOnly = false) => req<ProviderZone[]>('/api/v1/dns-connections/' + id + '/zones' + (readOnly ? '?read_only=true' : '')),
   listDomains: () => req<Domain[]>('/api/v1/domains'),
   createDomain: (body: { zone: string; dns_connection_id: string }) => req<Domain>('/api/v1/domains', { method: 'POST', body: JSON.stringify(body) }),
+  domainRoutes: (id: string) => req<Deployment[]>('/api/v1/domains/' + id + '/routes'),
+  switchDomain: (id: string, body: { to_domain_id: string; approved_by: string; confirm_zone: string }) => req<DomainSwitchResult>('/api/v1/domains/' + id + '/switch', { method: 'POST', body: JSON.stringify(body) }),
   listDeployments: () => req<Deployment[]>('/api/v1/deployments'),
   getDeployment: (id: string) => req<Deployment>('/api/v1/deployments/' + id),
   createDeployment: (body: { service_id: string; domain_id: string; subdomain: string; ingress: string; access: string }) => req<Deployment>('/api/v1/deployments', { method: 'POST', body: JSON.stringify(body) }),

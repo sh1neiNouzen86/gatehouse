@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     gatehouse_database_url: str | None = None
     gatehouse_traefik_dynamic_dir: Path | None = None
     gatehouse_live_dns: bool = False
+    # Opt-in: with live DNS on, let private routes write their record (an unproxied A record to the proxy's or
+    # node's tailnet address) into public DNS. Off by default: the tailnet address becomes publicly visible,
+    # though it is unreachable from outside the tailnet.
+    gatehouse_private_dns: bool = False
     # Address DNS records should point at: the proxy host's Tailscale IP for private routes.
     gatehouse_proxy_address: str = ''
     # Built web app (apps/web/dist). When set, the API serves the UI itself: one process, no Node on the host.

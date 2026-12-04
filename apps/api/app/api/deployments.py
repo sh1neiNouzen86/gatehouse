@@ -10,10 +10,18 @@ from app import audit
 from app.config import get_settings
 from app.db import get_db
 from app.deploy import RouteNotRemoved, apply_deployment, build_preview, deployment_out, disable_all_public, disable_deployment, rollback_deployment, transition, validate_deployment
-from app.models import Deployment, Domain, Service
+from pydantic import BaseModel, Field
+
+from app.models import Deployment, DeploymentOptions, Domain, Service
 from app.schemas import ApproveRequest, DeploymentCreate, DeploymentOut, PreviewOut
 
 router = APIRouter()
+
+
+class DomainSwitchRequest(BaseModel):
+    to_domain_id: str
+    approved_by: str = Field(min_length=1, max_length=100)
+    confirm_zone: str = Field(max_length=253)  # the target zone, typed: every route on the old domain moves
 
 
 def _get_deployment(db, deployment_id):
@@ -148,6 +156,78 @@ def disable_deployment_endpoint(deployment_id: str, db: Session = Depends(get_db
         raise HTTPException(status_code=502, detail=str(exc))
     audit.record(db, 'api', 'deployment.disable', 'deployment', deployment.id, {'state': result.state})
     return deployment_out(result)
+
+
+def _domain_routes(db, zone):
+    suffix = '.' + zone.lower()
+    return [d for d in db.query(Deployment).filter(Deployment.state == 'ACTIVE').order_by(Deployment.created_at).all() if d.hostname.lower().endswith(suffix)]
+
+
+@router.get('/domains/{domain_id}/routes', response_model=list[DeploymentOut])
+def domain_routes(domain_id: str, db: Session = Depends(get_db)):
+    domain = db.query(Domain).filter(Domain.id == domain_id).first()
+    if domain is None:
+        raise HTTPException(status_code=404, detail='domain not found')
+    return [deployment_out(d) for d in _domain_routes(db, domain.zone)]
+
+
+@router.post('/domains/{domain_id}/switch')
+def switch_domain(domain_id: str, payload: DomainSwitchRequest, db: Session = Depends(get_db)):
+    """Move every active route from this domain to another, keeping subdomain, service, ingress and access.
+
+    Make-before-break: each new route is validated, approved and applied first; the old one (and the DNS record
+    it wrote) is taken down only once the new one is ACTIVE. A route that fails to move stays where it was.
+    """
+    source = db.query(Domain).filter(Domain.id == domain_id).first()
+    target = db.query(Domain).filter(Domain.id == payload.to_domain_id).first()
+    if source is None or target is None:
+        raise HTTPException(status_code=404, detail='domain not found')
+    if source.id == target.id or source.zone.lower() == target.zone.lower():
+        raise HTTPException(status_code=422, detail='source and target are the same domain')
+    if payload.confirm_zone.strip().lower() != target.zone.lower():
+        raise HTTPException(status_code=422, detail='confirm_zone must be the target zone, ' + target.zone)
+    moved, failed = [], []
+    for old in _domain_routes(db, source.zone):
+        subdomain = old.hostname[: -(len(source.zone) + 1)]
+        new_hostname = subdomain.lower() + '.' + target.zone.lower()
+        entry = {'from': old.hostname, 'to': new_hostname, 'service': old.service_name}
+        clash = db.query(Deployment).filter(Deployment.hostname == new_hostname, Deployment.state.in_(('APPROVED', 'APPLYING', 'VERIFYING', 'ACTIVE'))).first()
+        if clash is not None:
+            failed.append({**entry, 'error': new_hostname + ' is already ' + clash.state})
+            continue
+        new = Deployment(service_id=old.service_id, service_name=old.service_name, hostname=new_hostname, ingress=old.ingress, access=old.access, state='DRAFT', errors_json='[]')
+        db.add(new)
+        db.commit()
+        db.refresh(new)
+        old_options = db.query(DeploymentOptions).filter(DeploymentOptions.deployment_id == old.id).first()
+        if old_options is not None:
+            db.add(DeploymentOptions(deployment_id=new.id, host_header=old_options.host_header, skip_tls_verify=old_options.skip_tls_verify, tunnel_id=old_options.tunnel_id))
+            db.commit()
+        audit.record(db, payload.approved_by, 'deployment.create', 'deployment', new.id, {'hostname': new_hostname, 'switched_from': old.hostname})
+        try:
+            step = validate_deployment_endpoint(new.id, db)
+            if step['state'] != 'READY_FOR_APPROVAL':
+                raise HTTPException(status_code=422, detail='; '.join(step['errors']) or step['state'])
+            approve_deployment(new.id, ApproveRequest(approved_by=payload.approved_by, reviewed=True, confirm_hostname=new_hostname), db)
+            step = apply_deployment_endpoint(new.id, db)
+            if step['state'] != 'ACTIVE':
+                raise HTTPException(status_code=502, detail='; '.join(step['errors']) or step['state'])
+        except HTTPException as exc:
+            current = db.query(Deployment).filter(Deployment.id == new.id).first()
+            if current is not None and current.state in ('DRAFT', 'VALIDATION_FAILED', 'READY_FOR_APPROVAL', 'APPROVED'):
+                transition(current, 'CANCELLED')
+                db.commit()
+            failed.append({**entry, 'error': str(exc.detail)})
+            continue
+        try:
+            disable_deployment_endpoint(old.id, db)
+        except HTTPException as exc:
+            failed.append({**entry, 'error': 'moved, but the old route is still up: ' + str(exc.detail), 'new_id': new.id})
+            continue
+        moved.append({**entry, 'new_id': new.id, 'old_id': old.id})
+    result = {'from': source.zone, 'to': target.zone, 'moved': moved, 'failed': failed}
+    audit.record(db, payload.approved_by, 'domain.switch', 'domain', source.id, {'to': target.zone, 'moved': len(moved), 'failed': len(failed)})
+    return result
 
 
 @router.post('/deployments/{deployment_id}/cancel', response_model=DeploymentOut)

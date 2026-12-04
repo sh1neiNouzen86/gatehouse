@@ -68,6 +68,8 @@ def _backend(deployment, service, plan):
 def _address(db, deployment, service, plan, options):
     settings = get_settings()
     title = 'Where the name points'
+    if plan.dns in ('proxy', 'node') and settings.gatehouse_live_dns and not settings.gatehouse_private_dns:
+        return _item('address', title, 'blocked', 'you', 'Live DNS would put a tailnet address in public DNS. Set GATEHOUSE_PRIVATE_DNS=1 to allow private records.')
     if plan.dns == 'proxy':
         if settings.gatehouse_proxy_address:
             return _item('address', title, 'ok', 'gatehouse', 'The record points at the proxy, ' + settings.gatehouse_proxy_address + '. Only devices that can reach that address get in.')
