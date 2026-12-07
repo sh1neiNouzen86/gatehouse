@@ -71,8 +71,17 @@ class DigitalOceanProvider(DNSProvider):
     async def validate_credentials(self) -> bool:
         try:
             data = await self._request_json('GET', self._base + '/account', headers=self._headers())
-        except ProviderError:
-            return False
+        except ProviderError as exc:
+            # An OAuth token without account scope gets 401/403 on /account
+            # even when it can manage domains. Fall back to a domains list,
+            # which accepts OAuth bearer tokens.
+            if 'status 401' not in str(exc) and 'status 403' not in str(exc):
+                return False
+            try:
+                await self.list_zones()
+            except ProviderError:
+                return False
+            return True
         return isinstance(data.get('account'), dict)
 
     async def list_zones(self) -> list[Zone]:

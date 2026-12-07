@@ -130,6 +130,19 @@ class OAuthProvider(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
 
 
+class DnsOAuthClient(Base):
+    '''A registered OAuth client for a DNS provider: one sign-in profile. Secrets are stored encrypted, '' when absent.'''
+    __tablename__ = 'dns_oauth_clients'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    provider: Mapped[str] = mapped_column(String, nullable=False)
+    label: Mapped[str] = mapped_column(String, nullable=False, default='')
+    client_id: Mapped[str] = mapped_column(String, nullable=False)
+    client_secret_encrypted: Mapped[str] = mapped_column(Text, nullable=False, default='')
+    scopes: Mapped[str] = mapped_column(Text, nullable=False, default='')
+    registration_encrypted: Mapped[str] = mapped_column(Text, nullable=False, default='')
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow)
+
+
 class OAuthIdentity(Base):
     """A provider account the owner linked. No other account can sign in through OAuth."""
 

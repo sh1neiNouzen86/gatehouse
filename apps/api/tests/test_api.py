@@ -158,3 +158,133 @@ def test_monitoring_reports_probe_and_traffic_data_and_metrics_need_auth(client)
     assert anonymous.get("/metrics").status_code == 401
     text = client.get("/metrics").text
     assert 'gatehouse_service_up{service="whoami"' in text and 'gatehouse_service_requests_1h{service="whoami"} 10' in text
+
+
+def _provider_http(monkeypatch, handler):
+    """Route every DNS-OAuth provider request through handler; nothing leaves the process."""
+    import httpx
+
+    from app import dns_provider_oauth
+    monkeypatch.setattr(dns_provider_oauth, '_client', lambda transport=None: httpx.Client(transport=transport or httpx.MockTransport(handler)))
+
+
+def test_dns_oauth_client_crud_never_leaks_secret(client, monkeypatch):
+    anonymous = TestClient(client.app)
+    assert anonymous.get('/api/v1/dns-connections/oauth/clients').status_code == 401
+    secret = 'cf-secret-canary-9876'
+    client_id = 'cf-client-1234'
+    created = client.post('/api/v1/dns-connections/oauth/clients', json={'provider': 'cloudflare', 'label': 'CF', 'client_id': client_id, 'client_secret': secret, 'scopes': ['zone.read', 'dns.write']})
+    assert created.status_code == 201
+    body = created.json()
+    assert body['provider'] == 'cloudflare'
+    assert body['label'] == 'CF'
+    assert body['client_id_hint'] == '***1234'
+    assert body['has_secret'] is True
+    assert body['scopes'] == ['zone.read', 'dns.write']
+    assert secret not in created.text
+    assert client_id not in created.text
+    listed = client.get('/api/v1/dns-connections/oauth/clients')
+    assert listed.status_code == 200
+    assert len(listed.json()) == 1
+    assert secret not in listed.text
+    assert client_id not in listed.text
+    assert client.delete('/api/v1/dns-connections/oauth/clients/' + body['id']).json() == {'deleted': True}
+    assert client.get('/api/v1/dns-connections/oauth/clients').json() == []
+    assert client.delete('/api/v1/dns-connections/oauth/clients/' + body['id']).status_code == 404
+    # DigitalOcean without a client id: Gatehouse registers a public client itself, and the registration token stays hidden.
+    import httpx
+    registered = []
+
+    def register(request):
+        registered.append(request.url.path)
+        return httpx.Response(201, json={'client_id': 'do-registered-4242', 'registration_access_token': 'reg-canary-token'})
+    _provider_http(monkeypatch, register)
+    do = client.post('/api/v1/dns-connections/oauth/clients', json={'provider': 'digitalocean', 'label': 'DO', 'scopes': ['domain:read', 'domain:update']})
+    assert do.status_code == 201 and registered == ['/v1/oauth/register']
+    assert do.json()['client_id_hint'] == '***4242' and do.json()['has_secret'] is False
+    audit_text = client.get('/api/v1/audit').text
+    assert 'dns_oauth_client.create' in audit_text
+    for canary in (secret, 'reg-canary-token'):
+        assert canary not in audit_text and canary not in do.text
+
+
+def test_dns_oauth_client_validation_and_token_refresh(client):
+    assert client.post('/api/v1/dns-connections/oauth/clients', json={'provider': 'cloudflare', 'label': 'CF', 'scopes': ['zone.read']}).status_code == 400
+    assert client.post('/api/v1/dns-connections/oauth/clients', json={'provider': 'cloudflare', 'label': 'CF', 'client_id': 'cf-client-1234', 'scopes': ['s' + str(n) for n in range(11)]}).status_code == 400
+    assert client.post('/api/v1/dns-connections/oauth/clients', json={'provider': 'cloudflare', 'label': 'CF', 'client_id': 'cf-client-1234', 'scopes': ['x' * 129]}).status_code == 400
+    assert client.get('/api/v1/dns-connections/oauth/clients').json() == []
+    # An expired OAuth credential is refreshed once on use, then reused; a refused refresh fails closed.
+    import json
+
+    import httpx
+    from sqlalchemy.orm import Session
+
+    from app import dns_ops, dns_provider_oauth
+    from app.db import get_engine
+    from app.models import DnsConnection
+    from app.security import encrypt_credential
+    calls = []
+
+    def refreshed(request):
+        calls.append(request.url.path)
+        assert 'old-refresh' in request.content.decode()
+        return httpx.Response(200, json={'access_token': 'new-access', 'refresh_token': 'new-refresh', 'expires_in': 3600})
+
+    def stored(status):
+        envelope = dns_provider_oauth.make_envelope({'access_token': 'old-access', 'refresh_token': 'old-refresh', 'expires_in': 3600}, 'cloudflare', client_id='cf-client-1234')
+        envelope['expires_at'] = 0
+        return DnsConnection(provider='cloudflare', label='r', credential_encrypted=encrypt_credential(json.dumps(envelope)), status=status)
+    with Session(get_engine()) as db:
+        good, bad = stored('valid'), stored('valid')
+        db.add_all([good, bad])
+        db.commit()
+        assert dns_ops.read_credential(good, transport=httpx.MockTransport(refreshed)) == 'new-access'
+        assert dns_ops.read_credential(good, transport=httpx.MockTransport(refreshed)) == 'new-access'
+        assert calls == ['/oauth2/token']
+        with pytest.raises(dns_ops.CredentialUnreadable):
+            dns_ops.read_credential(bad, transport=httpx.MockTransport(lambda request: httpx.Response(400, json={'error': 'invalid_grant'})))
+        db.refresh(bad)
+        assert bad.status == 'invalid'
+
+
+def test_dns_oauth_one_click_sign_in_is_bound_to_the_browser(client, monkeypatch):
+    created = client.post('/api/v1/dns-connections/oauth/clients', json={'provider': 'cloudflare', 'label': 'CF', 'client_id': 'cf-client-5678', 'client_secret': 'cf-secret-canary-5678', 'scopes': ['zone.read']})
+    assert created.status_code == 201
+    oauth_id = created.json()['id']
+    key = 'b' * 32
+    assert client.post('/api/v1/dns-connections/oauth/start', json={'oauth_client_id': 'no-such-client', 'label': 'CF', 'browser_key': key}).status_code == 404
+    assert client.post('/api/v1/dns-connections/oauth/start', json={'oauth_client_id': oauth_id, 'label': 'CF', 'browser_key': 'short'}).status_code == 422
+    started = client.post('/api/v1/dns-connections/oauth/start', json={'oauth_client_id': oauth_id, 'label': 'CF', 'browser_key': key})
+    assert started.status_code == 200
+    url = started.json()['url']
+    assert url.startswith('https://')
+    assert 'response_type=code' in url
+    assert 'code_challenge_method=S256' in url
+    assert 'cf-secret-canary-5678' not in started.text
+    assert key not in url
+    assert client.post('/api/v1/dns-connections/oauth/finish', json={'ticket': 'no-such-ticket', 'browser_key': key}).status_code == 401
+    assert client.post('/api/v1/dns-connections/oauth/finish', json={'ticket': 'no-such-ticket', 'browser_key': 'short'}).status_code == 422
+    # Full one-click round trip against a fake token endpoint: the ticket only works for the browser that started it.
+    from urllib.parse import parse_qs, urlsplit
+
+    import httpx
+
+    def token(request):
+        assert request.url.path == '/oauth2/token' and 'code=c1canary' in request.content.decode()
+        return httpx.Response(200, json={'access_token': 'access-canary', 'refresh_token': 'refresh-canary', 'expires_in': 3600})
+    _provider_http(monkeypatch, token)
+    anonymous = TestClient(client.app)
+
+    def sign_in():
+        url = client.post('/api/v1/dns-connections/oauth/start', json={'oauth_client_id': oauth_id, 'label': 'CF', 'browser_key': key}).json()['url']
+        state = parse_qs(urlsplit(url).query)['state'][0]
+        back = anonymous.get('/api/v1/auth/oauth/callback/cloudflare', params={'state': state, 'code': 'c1canary'}, follow_redirects=False)
+        location = back.headers['location']
+        assert back.status_code == 303 and '#dns_oauth=' in location and 'c1canary' not in location
+        return location.split('#dns_oauth=')[1]
+    assert client.post('/api/v1/dns-connections/oauth/finish', json={'ticket': sign_in(), 'browser_key': 'c' * 32}).status_code == 401
+    done = client.post('/api/v1/dns-connections/oauth/finish', json={'ticket': sign_in(), 'browser_key': key})
+    assert done.status_code == 201 and done.json()['credential_hint'] == '****'
+    seen = done.text + client.get('/api/v1/dns-connections').text + client.get('/api/v1/audit').text
+    for canary in ('c1canary', 'access-canary', 'refresh-canary', 'cf-secret-canary-5678'):
+        assert canary not in seen

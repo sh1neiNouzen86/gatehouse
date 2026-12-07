@@ -27,8 +27,17 @@ class CloudflareProvider(DNSProvider):
     async def validate_credentials(self) -> bool:
         try:
             data = await self._request_json('GET', self._base + '/user/tokens/verify', headers=self._headers())
-        except ProviderError:
-            return False
+        except ProviderError as exc:
+            # /user/tokens/verify only accepts API tokens: an OAuth access
+            # token gets 401/403 here even when it is valid. Fall back to a
+            # cheap zones list, which accepts OAuth bearer tokens.
+            if 'status 401' not in str(exc) and 'status 403' not in str(exc):
+                return False
+            try:
+                await self.list_zones()
+            except ProviderError:
+                return False
+            return True
         if not data.get('success'):
             return False
         result = data.get('result') or {}

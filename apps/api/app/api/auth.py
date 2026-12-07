@@ -10,7 +10,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app import accounts, audit, oauth
+from app import accounts, audit, dns_provider_oauth, oauth
 from app.config import get_settings
 from app.db import get_db
 from app.models import OAuthIdentity, OAuthProvider, UiSession
@@ -129,6 +129,25 @@ def oauth_callback(state: str | None = Query(default=None, max_length=2048), cod
     ticket = secrets.token_urlsafe(32)
     oauth.tickets.put(oauth.digest(ticket), {'provider_id': provider.id, 'purpose': flow['purpose'], 'browser': flow['browser'], 'subject': subject, 'display': display})
     return RedirectResponse(url=base + '#oauth=' + ticket, status_code=303, headers=headers)
+
+
+@router.get('/auth/oauth/callback/{provider}')
+def dns_oauth_callback(provider: str, state: str | None = Query(default=None, max_length=2048), code: str | None = Query(default=None, max_length=2048), error: str | None = Query(default=None, max_length=2048)):
+    headers = {'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'}
+    base = urlsplit(get_settings().gatehouse_public_url).path.rstrip('/') + '/dns'
+    if error:
+        return RedirectResponse(url=base + '#dns_oauth_error=refused', status_code=303, headers=headers)
+    if not state or not code:
+        return RedirectResponse(url=base + '#dns_oauth_error=expired', status_code=303, headers=headers)
+    try:
+        ticket = dns_provider_oauth.callback(state, code, provider=provider)
+    except dns_provider_oauth.DnsOAuthError as exc:
+        message = str(exc)
+        error_code = 'expired' if 'expired' in message or 'already used' in message or 'state' in message or 'mismatch' in message else 'provider'
+        return RedirectResponse(url=base + '#dns_oauth_error=' + error_code, status_code=303, headers=headers)
+    except Exception:
+        return RedirectResponse(url=base + '#dns_oauth_error=provider', status_code=303, headers=headers)
+    return RedirectResponse(url=base + '#dns_oauth=' + ticket, status_code=303, headers=headers)
 
 
 @router.post('/auth/oauth/finish')

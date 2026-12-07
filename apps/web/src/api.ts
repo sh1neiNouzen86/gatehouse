@@ -55,6 +55,13 @@ export function basePath(): string {
   const path = new URL(document.baseURI).pathname
   return path.endsWith('/') ? path : path + '/'
 }
+export type DnsOAuthProvider = 'cloudflare' | 'digitalocean'
+// OAuth sign-in profiles live on the server only; the browser never stores client secrets.
+export interface DnsOAuthStartBody { oauth_client_id: string; label: string; browser_key: string }
+export interface DnsOAuthStartResponse { url: string }
+export interface DnsOAuthFinishBody { ticket: string; browser_key: string }
+export interface DnsOAuthClient { id: string; provider: DnsOAuthProvider; label: string; client_id_hint: string; has_secret: boolean; scopes: string[]; created_at: string }
+export interface DnsOAuthClientCreate { provider: DnsOAuthProvider; label: string; client_id?: string; client_secret?: string; scopes: string[] }
 
 const TOKEN_KEY = 'gatehouse.token'
 export const UNAUTHORIZED_EVENT = 'gatehouse:unauthorized'
@@ -166,6 +173,11 @@ export const api = {
   deleteIdentity: (id: string) => req<{ deleted: boolean }>('/api/v1/auth/identities/' + id, { method: 'DELETE' }),
   oauthStart: (providerId: string, body: { browser_key: string; purpose: 'login' | 'link' }) => req<{ url: string }>('/api/v1/auth/oauth/' + providerId + '/start', { method: 'POST', body: JSON.stringify(body) }),
   oauthFinish: (body: { ticket: string; browser_key: string }) => req<OAuthResult>('/api/v1/auth/oauth/finish', { method: 'POST', body: JSON.stringify(body) }),
+  listDnsOAuthClients: () => req<DnsOAuthClient[]>('/api/v1/dns-connections/oauth/clients'),
+  createDnsOAuthClient: (body: DnsOAuthClientCreate) => req<DnsOAuthClient>('/api/v1/dns-connections/oauth/clients', { method: 'POST', body: JSON.stringify(body) }),
+  deleteDnsOAuthClient: (id: string) => req<{ deleted: boolean }>('/api/v1/dns-connections/oauth/clients/' + id, { method: 'DELETE' }),
+  dnsOAuthStart: (body: DnsOAuthStartBody) => req<DnsOAuthStartResponse>('/api/v1/dns-connections/oauth/start', { method: 'POST', body: JSON.stringify(body) }),
+  dnsOAuthFinish: (body: DnsOAuthFinishBody) => req<DnsConnection>('/api/v1/dns-connections/oauth/finish', { method: 'POST', body: JSON.stringify(body) }),
 }
 
 export function useApi<T>(fn: () => Promise<T>, deps: unknown[] = []) {

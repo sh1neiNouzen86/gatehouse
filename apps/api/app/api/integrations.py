@@ -13,7 +13,7 @@ from app.db import get_db
 from app.k8s_sync import sync_from_cluster
 from app.models import DnsConnection, Node
 from app.schemas import DnsConnectionOut
-from app.security import decrypt_credential
+from app.dns_ops import CredentialUnreadable, is_oauth_connection, list_provider_zones, read_credential
 from gatehouse_discovery.tailscale import collect_tailnet
 from gatehouse_dns.base import ProviderError
 from gatehouse_dns.registry import get_provider
@@ -88,12 +88,22 @@ async def validate_dns_connection(conn_id: str, read_only: bool = Query(default=
     settings = get_settings()
     if not settings.gatehouse_live_dns and not read_only:
         return JSONResponse(status_code=409, content={'error': {'code': 'live_dns_disabled', 'message': 'set GATEHOUSE_LIVE_DNS=1 to contact the DNS provider'}})
-    credential = decrypt_credential(conn.credential_encrypted)
     try:
+        credential = read_credential(conn)
         provider = get_provider(conn.provider, credential)
         valid = await provider.validate_credentials()
+    except CredentialUnreadable:
+        valid = False
     except ProviderError:
         valid = False
+    if not valid and is_oauth_connection(conn):
+        try:
+            await list_provider_zones(conn)
+            valid = True
+        except CredentialUnreadable:
+            valid = False
+        except ProviderError:
+            valid = False
     conn.status = 'valid' if valid else 'invalid'
     db.commit()
     db.refresh(conn)
