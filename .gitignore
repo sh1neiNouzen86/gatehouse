@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+node_modules/
+dist/
+data/
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite3
+.metrics_token

@@ -1,0 +1,29 @@
+# Example of a generated Traefik dynamic file for a PRIVATE deployment.
+# Same shape as apps/api/app/deploy.py + gatehouse_proxy.traefik produce:
+# router gh-<deployment-id>, websecure + letsencrypt-dns, backend service,
+# and the gh-private-only middleware (Tailscale CGNAT 100.64.0.0/10).
+# Replace the hostname and backend url with real values.
+# Do not drop this file into the dynamic dir as-is: files there are owned
+# by Gatehouse and applying a deployment overwrites them. Copy it there
+# only to test Traefik routing by hand, then remove it.
+http:
+  routers:
+    gh-example-private:
+      rule: 'Host(`app-private.example.com`)'
+      entryPoints:
+        - websecure
+      service: gh-example-private
+      tls:
+        certResolver: letsencrypt-dns
+      middlewares:
+        - gh-private-only
+  services:
+    gh-example-private:
+      loadBalancer:
+        servers:
+          - url: 'http://host.docker.internal:3000'
+  middlewares:
+    gh-private-only:
+      ipAllowList:
+        sourceRange:
+          - '100.64.0.0/10'

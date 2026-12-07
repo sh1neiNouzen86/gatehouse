@@ -1,0 +1,19 @@
+[Unit]
+Description=Gatehouse Linux discovery agent
+After=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/gatehouse/agent.env
+WorkingDirectory=%h/Work/gatehouse
+Environment=PYTHONPATH=apps/api:packages/shared:packages/proxy-engine:packages/dns-providers:packages/service-discovery:packages/ingress:packages/certificate-manager:agents
+ExecStart=%h/Work/gatehouse/.venv/bin/python -m linux.agent
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=default.target

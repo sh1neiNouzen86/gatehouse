@@ -1,0 +1,117 @@
+# Gatehouse Docker Compose deployment.
+#
+# First run, from the repo root:
+#   cp .env.example .env        # then fill in the tokens (scripts/dev.sh generates them)
+#   cd deploy && docker compose up -d --build
+#
+# What is published where:
+# - Traefik serves the routes the API generates (deploy/traefik/traefik.yml).
+#   Its :80/:443 bind to GATEHOUSE_TRAEFIK_BIND, default 127.0.0.1 so nothing
+#   is reachable from the network until you choose. Set it in ../.env to this
+#   host's Tailscale IP for private routes, or 0.0.0.0 only when you really
+#   intend public routes (Let's Encrypt HTTP-01 also needs public :80).
+# - The web UI listens on 127.0.0.1:8080 only. Its nginx adds the API token
+#   to every /api request, so whoever can reach that port has full control.
+#   Never publish it as a public route; if you expose it at all, make it a
+#   private (Tailscale) route.
+# - The API listens on 127.0.0.1:8787 only. The web container reaches it
+#   as http://api:8787 on the internal network; the nginx template adds
+#   the bearer token server-side, so the token never reaches the browser.
+# - gatehouse-data holds the SQLite db, secret.key, generated Traefik
+#   dynamic files, and Traefik acme.json. Back it up with
+#   deploy/scripts/backup.sh (todo #6); never bind-mount a host ./data
+#   over it, or the container and dev.sh will fight over the same files.
+# - Backends on the host itself must be registered with address
+#   host.docker.internal, not 127.0.0.1: inside the traefik container,
+#   127.0.0.1 is the container. Tailscale (100.64.0.0/10) backends are
+#   reached through the host routing table as usual.
+# - Tokens and GATEHOUSE_LIVE_DNS come from ../.env (env_file below).
+#   Container paths are set in environment and must stay /data: the
+#   API and Traefik share the volume at the same path.
+
+name: gatehouse
+
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    env_file:
+      - ../.env
+    environment:
+      GATEHOUSE_DATA_DIR: /data
+      GATEHOUSE_DATABASE_URL: sqlite:////data/gatehouse.db
+      GATEHOUSE_TRAEFIK_DYNAMIC_DIR: /data/traefik/dynamic
+      GATEHOUSE_TRAEFIK_ACCESS_LOG: /data/traefik/access.log
+    volumes:
+      - gatehouse-data:/data
+      - ./scripts/api-healthcheck.py:/scripts/api-healthcheck.py:ro
+    ports:
+      - '127.0.0.1:8787:8787'
+    healthcheck:
+      test: ['CMD', '.venv/bin/python', '/scripts/api-healthcheck.py']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - gatehouse
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+    env_file:
+      - ../.env
+    environment:
+      GATEHOUSE_API_URL: 'http://api:8787'
+    ports:
+      - '127.0.0.1:8080:80'
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1/']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+    networks:
+      - gatehouse
+
+  traefik:
+    image: 'traefik:v3'
+    command: '--configFile=/etc/traefik/traefik.yml'
+    environment:
+      # Certificates for private and tunnel hostnames (DNS-01). Either set CF_DNS_API_TOKEN, or leave it empty and
+      # point CF_DNS_API_TOKEN_FILE at /data/cf-dns-token, which Gatehouse writes when you store the token in the UI.
+      CF_DNS_API_TOKEN: '${CF_DNS_API_TOKEN:-}'
+      CF_DNS_API_TOKEN_FILE: '${CF_DNS_API_TOKEN_FILE:-}'
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - '${GATEHOUSE_TRAEFIK_BIND:-127.0.0.1}:80:80'
+      - '${GATEHOUSE_TRAEFIK_BIND:-127.0.0.1}:443:443'
+    volumes:
+      - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - gatehouse-data:/data
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    healthcheck:
+      test: ['CMD', 'traefik', 'healthcheck']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - gatehouse
+
+networks:
+  gatehouse:
+
+volumes:
+  gatehouse-data:

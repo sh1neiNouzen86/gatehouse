@@ -1,0 +1,6 @@
+Gatehouse API migrations (Alembic).
+Run migrations with: alembic upgrade head
+Run from apps/api with the project venv.
+Set GATEHOUSE_DATABASE_URL to choose the database.
+The API still calls create_all for fresh databases.
+Use migrations for existing databases, not create_all.

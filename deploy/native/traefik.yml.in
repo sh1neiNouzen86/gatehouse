@@ -1,0 +1,73 @@
+# Gatehouse Traefik static configuration for a NATIVE (no container) install.
+# Render with: sed "s#@DATA@#$HOME/.local/share/gatehouse#g" traefik.yml.in > traefik.yml   (then run: traefik --configFile=traefik.yml)
+# Entry points :80/:443 need privileges; to keep it unprivileged change them to :8080/:8443 or bind the Tailscale IP.
+#
+# How it fits together:
+# - The API writes one generated file per deployment to
+#   @DATA@/traefik/dynamic/gh-<deployment-id>.yml (see
+#   apps/api/app/deploy.py, GATEHOUSE_TRAEFIK_DYNAMIC_DIR). The file
+#   provider below watches that directory, so applying a deployment
+#   takes effect without restarting Traefik.
+# - Every route the API builds has tls=True and uses the websecure
+#   entrypoint. Public routes use the letsencrypt resolver (HTTP-01).
+#   Private routes use letsencrypt-dns (DNS-01), because the certificate
+#   authority cannot reach a private address. It needs CF_DNS_API_TOKEN in
+#   Traefik's environment: a Cloudflare token limited to your zone with
+#   DNS Edit and Zone Read, separate from the one stored in Gatehouse.
+#   For another DNS host, change `provider` and its variables.
+# - There is deliberately no Docker provider: backends are host and
+#   Tailscale addresses from the generated files, not containers.
+# - Traefik writes a JSON access log to @DATA@/traefik/access.log
+#   (shared volume); the API ingests it via GATEHOUSE_TRAEFIK_ACCESS_LOG
+#   for per-service traffic buckets.
+# - No dashboard or API is enabled. The traefik entrypoint on :8082
+#   exists only for the container healthcheck (ping); compose does
+#   not publish it.
+# - acme.json holds the ACME account and certificates. It must stay
+#   mode 0600 and survive restarts (it lives on the shared data
+#   volume). No email is set: Traefik registers the ACME account
+#   without one. Add `email: you@example.com` under acme if you want
+#   expiry notices from the certificate authority.
+# - public_auth routes reference /etc/traefik/users (basicAuth users
+#   file, see packages/proxy-engine/gatehouse_proxy/traefik.py).
+#   That file is not shipped: create it with htpasswd before
+#   publishing a public_auth route.
+
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+
+log:
+  level: INFO
+
+accessLog:
+  filePath: @DATA@/traefik/access.log
+  format: json
+
+entryPoints:
+  web:
+    address: ':80'
+  websecure:
+    address: ':443'
+  traefik:
+    address: ':8082'
+
+ping:
+  entryPoint: traefik
+
+providers:
+  file:
+    directory: @DATA@/traefik/dynamic
+    watch: true
+
+certificatesResolvers:
+  letsencrypt:
+    acme:
+      storage: @DATA@/traefik/acme.json
+      httpChallenge:
+        entryPoint: web
+  letsencrypt-dns:
+    acme:
+      storage: @DATA@/traefik/acme-dns.json
+      dnsChallenge:
+        provider: cloudflare

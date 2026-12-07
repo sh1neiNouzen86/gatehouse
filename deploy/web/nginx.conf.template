@@ -1,0 +1,24 @@
+# nginx template for the Gatehouse web container.
+# Rendered by the nginx:alpine entrypoint with envsubst: ${GATEHOUSE_API_TOKEN}
+# and ${GATEHOUSE_API_URL} are substituted at container start, never baked in.
+# /api is proxied to the API with the bearer token added server-side;
+# everything else serves the static React build (SPA fallback).
+# WARNING: anyone who can reach this server gets the API with full rights, so
+# keep it on 127.0.0.1 or behind a private (Tailscale) route, never public.
+server {
+    listen 80;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+    resolver 127.0.0.11 valid=30s;
+    location /api/ {
+        set $upstream ${GATEHOUSE_API_URL};
+        proxy_pass $upstream;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Authorization 'Bearer ${GATEHOUSE_API_TOKEN}';
+    }
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
