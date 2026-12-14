@@ -282,6 +282,61 @@ def test_failed_dns_publication_preserves_an_unowned_record(client, tmp_path, mo
                    for event in client.get('/api/v1/audit').json())
 
 
+@pytest.mark.parametrize('access', ['private', 'public'])
+def test_cluster_publish_writes_route_tls_and_dns(client, monkeypatch, access):
+    import json
+
+    import httpx
+    from app import publish_k8s
+
+    _, dom, _ = seed(client)
+    node = client.post('/api/v1/nodes', json={
+        'name': 'cluster', 'os': 'linux', 'address': '10.43.10.20', 'kind': 'discovery_only',
+    }).json()
+    svc = client.post('/api/v1/services', json={
+        'name': 'penpot', 'node_id': node['id'], 'port': 80, 'protocol': 'http', 'source': 'manual',
+    }).json()
+    records, _ = _live_dns(monkeypatch)
+    monkeypatch.setenv('GATEHOUSE_PUBLISHER', 'cluster')
+    monkeypatch.setenv('GATEHOUSE_PUBLIC_ENTRYPOINT', 'public')
+    monkeypatch.setenv('GATEHOUSE_PUBLIC_CERT_RESOLVER', 'cloudflare')
+    monkeypatch.setenv('GATEHOUSE_PRIVATE_TLS_OPTION', 'own')
+    monkeypatch.setattr(publish_k8s, 'enabled', lambda: True)
+    objects = {}
+
+    def handler(request):
+        path = request.url.path
+        if request.method == 'PATCH':
+            objects[path] = json.loads(request.content)
+            return httpx.Response(201, json=objects[path])
+        if request.method == 'GET':
+            return httpx.Response(200, json=objects[path]) if path in objects else httpx.Response(404)
+        if request.method == 'DELETE':
+            objects.pop(path, None)
+            return httpx.Response(200, json={})
+        raise AssertionError(f'unexpected Kubernetes request: {request.method} {path}')
+
+    monkeypatch.setattr(publish_k8s, '_client', lambda transport=None: httpx.Client(
+        base_url='https://kubernetes.invalid', transport=httpx.MockTransport(handler)))
+    dep = deploy(client, svc, dom, 'penpot.bourbon' if access == 'private' else 'penpot',
+                 access=access, ingress='tailscale' if access == 'private' else 'direct').json()
+    base = f"/api/v1/deployments/{dep['id']}"
+    assert client.post(base + '/validate').json()['state'] == 'READY_FOR_APPROVAL'
+    client.post(base + '/approve', json={'approved_by': 'owner', 'reviewed': True,
+                                       'confirm_hostname': dep['hostname']})
+    assert not objects and not records
+    assert client.post(base + '/apply').json()['state'] == 'ACTIVE'
+    route = next(obj['spec'] for obj in objects.values() if obj['kind'] == 'IngressRoute')
+    assert route['entryPoints'] == ['websecure' if access == 'private' else 'public']
+    assert route['tls']['certResolver'] == 'cloudflare'
+    assert route['routes'][0]['match'] == 'Host(`' + dep['hostname'] + '`)'
+    assert bool(route['routes'][0].get('middlewares')) is (access == 'private')
+    assert records[0]['proxied'] is (access == 'public')
+    assert client.post(base + '/disable').json()['state'] == 'DISABLED'
+    assert not records
+    assert all(obj['kind'] == 'TLSOption' for obj in objects.values())  # shared TLS options are retained
+
+
 def test_dns_oauth_client_crud_never_leaks_secret(client, monkeypatch):
     anonymous = TestClient(client.app)
     assert anonymous.get('/api/v1/dns-connections/oauth/clients').status_code == 401
