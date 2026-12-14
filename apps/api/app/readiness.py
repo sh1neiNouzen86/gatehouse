@@ -81,6 +81,11 @@ def _address(db, deployment, service, plan, options):
     tunnel = options.tunnel_id if options else ''
     managed = settings.gatehouse_live_dns and settings.gatehouse_manage_cloudflare
     if not tunnel:
+        name = settings.gatehouse_tunnel_name.strip()
+        if name and managed and plan.runtime == 'cluster':
+            if not settings.gatehouse_tunnel_origin:
+                return _item('address', title, 'blocked', 'you', 'Set GATEHOUSE_TUNNEL_ORIGIN to this proxy as the machine running the tunnel reaches it.')
+            return _item('address', title, 'ok', 'gatehouse', 'Applying creates or reuses the tunnel ' + name + ', runs its connector in this namespace, and points this name at it.')
         if settings.gatehouse_tunnel_target:
             return _item('address', title, 'todo', 'you', 'The record points at ' + settings.gatehouse_tunnel_target + '. Add this hostname to that tunnel yourself, or pick a tunnel in the options.')
         return _item('address', title, 'todo', 'you', 'Pick a tunnel in the options.')

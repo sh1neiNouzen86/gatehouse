@@ -218,8 +218,11 @@ def build_preview(db, deployment):
         proxied = plan.proxied and dns_provider == 'cloudflare'
         if plan.dns == 'tunnel':
             target = _tunnel_target(options)
+            name = settings.gatehouse_tunnel_name.strip()
             if manages_cloudflare() and options is not None and options.tunnel_id:
                 detail = 'Gatehouse adds this hostname to the chosen tunnel when applied'
+            elif manages_cloudflare() and name and plan.runtime == 'cluster':
+                detail = 'Gatehouse creates or reuses the tunnel ' + name + ' and runs its connector when applied'
             else:
                 detail = 'the owner adds this hostname to the tunnel' + ('; Gatehouse writes only the CNAME' if target else '; no DNS change is proposed')
             checks.append({'name': 'tunnel route', 'ok': True, 'detail': detail})
@@ -289,6 +292,39 @@ def _tunnel_connection(db, deployment):
         return domain, dns_ops.read_credential(conn)
     except dns_ops.CredentialUnreadable:
         raise cloudflare_outside.OutsideError('could not read the DNS credential') from None
+
+
+def _ensure_tunnel(db, deployment, plan):
+    """Create or reuse the remotely-managed tunnel GATEHOUSE_TUNNEL_NAME names, and run its connector in this
+    namespace. Only from apply, and only with the setting on and managing Cloudflare: without it the owner still
+    picks a tunnel, as before. The connector token goes straight to the Secret; it is never logged or audited."""
+    settings = get_settings()
+    name = settings.gatehouse_tunnel_name.strip()
+    if plan.dns != 'tunnel' or not manages_cloudflare() or not name:
+        return
+    options = options_for(db, deployment, create=True)
+    if options.tunnel_id:
+        return
+    if plan.runtime != 'cluster':
+        raise cloudflare_outside.OutsideRefused('the tunnel connector runs inside the cluster: set GATEHOUSE_PUBLISHER=cluster and run Gatehouse in it')
+    domain, token = _tunnel_connection(db, deployment)
+    try:
+        found = asyncio.run(cloudflare_outside.ensure_tunnel(token, domain.zone, name))
+    except asyncio.TimeoutError:
+        raise cloudflare_outside.OutsideError('creating the tunnel timed out') from None
+    except (cloudflare_outside.OutsideRefused, cloudflare_outside.OutsideError):
+        raise
+    except Exception as exc:
+        raise cloudflare_outside.OutsideError('the tunnel could not be created: ' + type(exc).__name__) from None
+    try:
+        publish_k8s.apply_tunnel_connector(namespace=publish_k8s.current_namespace(), secret_name=settings.gatehouse_tunnel_connector + '-token',
+                                            deployment_name=settings.gatehouse_tunnel_connector, image=settings.gatehouse_tunnel_image,
+                                            token=found['token'], key=settings.gatehouse_tunnel_token_key)
+    except Exception as exc:
+        raise cloudflare_outside.OutsideError('the tunnel connector could not be written: ' + type(exc).__name__) from None
+    options.tunnel_id = found['id']
+    db.commit()
+    audit.record(db, 'api', 'tunnel.ensured', 'deployment', deployment.id, {'tunnel': found['id'], 'name': name})
 
 
 def _add_tunnel_rule(db, deployment, plan):
@@ -438,6 +474,7 @@ def _publish(db, deployment, info):
         if not os.path.exists(path):
             return _finish(db, deployment, 'VERIFICATION_FAILED', ['traefik file missing after write'])
     try:
+        _ensure_tunnel(db, deployment, plan)
         _add_tunnel_rule(db, deployment, plan)
     except (cloudflare_outside.OutsideRefused, cloudflare_outside.OutsideError) as exc:
         return _undo(db, deployment, 'tunnel: ' + str(exc))

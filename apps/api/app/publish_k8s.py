@@ -201,6 +201,8 @@ def _object_url(manifest):
         return '/api/v1/namespaces/' + ns + '/endpoints/' + nm
     if kind == 'Secret':
         return '/api/v1/namespaces/' + ns + '/secrets/' + nm
+    if kind == 'Deployment':
+        return '/apis/apps/v1/namespaces/' + ns + '/deployments/' + nm
     if kind in _TRAEFIK_PLURALS:
         return _TRAEFIK + ns + '/' + _TRAEFIK_PLURALS[kind] + '/' + nm
     raise PublishError('unsupported kind')
@@ -363,6 +365,75 @@ def exists(route_id, *, transport=None):
             if response.status_code != 404 and not (response.status_code == 403 and kind in _LATER_KINDS):
                 raise PublishError('GET ' + kind + ' failed: ' + str(response.status_code))
     return False
+
+
+def build_tunnel_connector_manifests(*, namespace, secret_name, deployment_name, image, token, key='tunnel-token'):
+    """The Secret holding the tunnel token and the Deployment running cloudflared with it. The token only travels
+    to the cluster API inside the Secret; it is never returned, logged, or passed as a plain argument."""
+    _validate_k8s_name(secret_name, 'secret name')
+    _validate_k8s_name(deployment_name, 'deployment name')
+    if not isinstance(image, str) or not image:
+        raise PublishError('invalid image')
+    if not isinstance(token, str) or not token:
+        raise PublishError('invalid tunnel token')
+    if not isinstance(key, str) or not _NAME63_RE.fullmatch(key):
+        raise PublishError('invalid secret key')
+    if not isinstance(namespace, str) or not namespace:
+        raise PublishError('invalid namespace')
+    labels = {'app.kubernetes.io/managed-by': MANAGED_BY, 'gatehouse.io/component': 'tunnel-connector'}
+    pod_labels = {'app.kubernetes.io/name': deployment_name}
+    secret = {'apiVersion': 'v1', 'kind': 'Secret', 'type': 'Opaque',
+              'metadata': {'name': secret_name, 'namespace': namespace, 'labels': dict(labels)},
+              'stringData': {key: token}}
+    deployment = {'apiVersion': 'apps/v1', 'kind': 'Deployment',
+                  'metadata': {'name': deployment_name, 'namespace': namespace, 'labels': {**labels, 'app.kubernetes.io/name': deployment_name}},
+                  'spec': {'replicas': 1, 'selector': {'matchLabels': dict(pod_labels)},
+                           'template': {'metadata': {'labels': dict(pod_labels)},
+                                        'spec': {'containers': [{'name': 'cloudflared', 'image': image,
+                                                                  'args': ['tunnel', '--no-autoupdate', 'run', '--token', '$(TUNNEL_TOKEN)'],
+                                                                  'env': [{'name': 'TUNNEL_TOKEN',
+                                                                            'valueFrom': {'secretKeyRef': {'name': secret_name, 'key': key}}}],
+                                                                  'resources': {'requests': {'cpu': '50m', 'memory': '64Mi'},
+                                                                                'limits': {'memory': '128Mi'}}}]}}}}
+    # The Secret comes first: the connector must never start without it.
+    return [secret, deployment]
+
+
+def apply_tunnel_connector(*, namespace, secret_name, deployment_name, image, token, key='tunnel-token', transport=None):
+    """Write (or refresh) the tunnel connector. Idempotent: running it again with the same token changes nothing."""
+    manifests = build_tunnel_connector_manifests(namespace=namespace, secret_name=secret_name, deployment_name=deployment_name,
+                                                  image=image, token=token, key=key)
+    try:
+        with _client(transport) as client:
+            for manifest in manifests:
+                _ensure_absent_or_managed(client, manifest)
+                _patch_apply(client, manifest)
+    except PublishError:
+        raise
+    except Exception as exc:
+        raise PublishError('the connector could not be applied: ' + type(exc).__name__) from None
+    return manifests
+
+
+def connector_state(deployment_name, *, transport=None):
+    """Whether the tunnel connector exists and is ready. Read-only, and it never reports the token."""
+    manifest = {'kind': 'Deployment', 'metadata': {'name': deployment_name, 'namespace': current_namespace()}}
+    try:
+        with _client(transport) as client:
+            response = client.get(_object_url(manifest))
+    except httpx.HTTPError as exc:
+        return {'present': False, 'ready': 0, 'error': 'GET failed: ' + type(exc).__name__}
+    if response.status_code == 404:
+        return {'present': False, 'ready': 0}
+    if response.status_code != 200:
+        return {'present': False, 'ready': 0, 'error': 'GET failed: ' + str(response.status_code)}
+    try:
+        payload = response.json()
+    except ValueError:
+        return {'present': False, 'ready': 0, 'error': 'invalid response'}
+    status = payload.get('status') if isinstance(payload.get('status'), dict) else {}
+    ready = status.get('readyReplicas') or 0
+    return {'present': True, 'ready': ready if isinstance(ready, int) else 0, 'managed': _is_managed(payload)}
 
 
 def write_users_secret(line, *, transport=None):

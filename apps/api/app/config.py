@@ -68,8 +68,16 @@ class Settings(BaseSettings):
     gatehouse_cert_token_key: str = 'token'
     # Public IPv4 address direct DNS records point at; empty detects it when a record is written.
     gatehouse_public_address: str = ''
-    # Target of tunnel CNAME records (<tunnel id>.cfargotunnel.com). The tunnel itself is never touched.
+    # Target of tunnel CNAME records (<tunnel id>.cfargotunnel.com). With GATEHOUSE_TUNNEL_NAME set the tunnel itself
+    # is created or reused instead; without it the owner still picks a tunnel and its target must be set here.
     gatehouse_tunnel_target: str = ''
+    # A remotely-managed tunnel Gatehouse creates (or reuses) itself, runs its cloudflared connector in this
+    # namespace, and points the CNAME at. Empty keeps the old behaviour: the owner picks a tunnel in the options.
+    gatehouse_tunnel_name: str = ''
+    # Image, object names and token key of the connector Gatehouse writes for the tunnel it manages.
+    gatehouse_tunnel_image: str = 'cloudflare/cloudflared:latest'
+    gatehouse_tunnel_connector: str = 'gatehouse-cloudflared'
+    gatehouse_tunnel_token_key: str = 'tunnel-token'
     # Secret in Gatehouse's own namespace that holds the basic-auth users line.
     gatehouse_basic_auth_secret: str = 'gatehouse-public-auth'
     # Where the browser reaches Gatehouse; OAuth providers send the user back here.

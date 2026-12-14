@@ -22,6 +22,7 @@ _TIMEOUT = 30.0
 _MAX_PAGES = 20
 RECOMMENDED = {'ssl': 'strict', 'tls_client_auth': 'on', 'always_use_https': 'on', 'min_tls_version': '1.2'}
 _TUNNEL_ID = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+_TUNNEL_NAME = re.compile(r'^[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?$')
 _SERVICE = re.compile(r'^(https?|tcp)://(\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+):([0-9]{1,5})$')
 _SECRET_NAME = re.compile(r'^([a-z0-9-]{1,63})/([a-z0-9.-]{1,253})$')
 _SECRET_KEY = re.compile(r'^[A-Za-z0-9._-]{1,253}$')
@@ -129,6 +130,43 @@ async def list_tunnels(token, zone, *, transport=None) -> list[dict]:
         if len(batch) < 50:
             return found
     raise OutsideError('too many tunnels to list')
+
+
+async def tunnel_token(token, zone, tunnel_id, *, transport=None) -> str:
+    """The token the connector uses to run a tunnel. Hand it straight to the Secret the connector reads;
+    it never goes into an exception, a log, or an audit record."""
+    if not _TUNNEL_ID.fullmatch(str(tunnel_id or '')):
+        raise OutsideRefused('that is not a tunnel id')
+    path = '/accounts/' + await _account(token, zone, transport) + '/cfd_tunnel/' + tunnel_id + '/token'
+    result = (await _call('GET', path, token, transport=transport)).get('result')
+    if not isinstance(result, str) or not 1 <= len(result) <= 4096:
+        raise OutsideError('Cloudflare did not return a tunnel token')
+    return result
+
+
+async def create_tunnel(token, zone, name, *, transport=None) -> str:
+    """Create a remotely-managed tunnel named name, or reuse the one that already has that name. Returns its id."""
+    name = str(name or '').strip()
+    if not _TUNNEL_NAME.fullmatch(name):
+        raise OutsideRefused('the tunnel name must be 1-64 lower-case letters, digits, dots, dashes or underscores')
+    account = await _account(token, zone, transport)
+    for item in await list_tunnels(token, zone, transport=transport):
+        if item['name'] == name:
+            if not item['remote']:
+                raise OutsideRefused('the tunnel ' + name + ' exists but is configured on a machine; Gatehouse only manages remotely-managed tunnels')
+            return item['id']
+    data = await _call('POST', '/accounts/' + account + '/cfd_tunnel', token, body={'name': name, 'config_src': 'cloudflare'}, transport=transport)
+    tunnel_id = str((data.get('result') or {}).get('id') or '')
+    if not _TUNNEL_ID.fullmatch(tunnel_id):
+        raise OutsideError('Cloudflare did not return a tunnel id')
+    return tunnel_id
+
+
+async def ensure_tunnel(token, zone, name, *, transport=None) -> dict:
+    """Find or create the remotely-managed tunnel, and return {'id', 'token'}. The token is only for the
+    connector Secret; callers must not log it or put it in a response."""
+    tunnel_id = await create_tunnel(token, zone, name, transport=transport)
+    return {'id': tunnel_id, 'token': await tunnel_token(token, zone, tunnel_id, transport=transport)}
 
 
 async def _config(token, zone, tunnel_id, transport):

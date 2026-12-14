@@ -457,3 +457,164 @@ def test_dns_oauth_one_click_sign_in_is_bound_to_the_browser(client, monkeypatch
     seen = done.text + client.get('/api/v1/dns-connections').text + client.get('/api/v1/audit').text
     for canary in ('c1canary', 'access-canary', 'refresh-canary', 'cf-secret-canary-5678'):
         assert canary not in seen
+
+
+TUNNEL_ID = '11111111-1111-4111-8111-111111111111'
+TUNNEL_CANARY = 'tunnel-token-canary-77'
+
+
+def _cloudflare_http(monkeypatch, handler):
+    """Route every Cloudflare Outside request through handler; nothing leaves the process. Only cloudflare_outside
+    is wrapped, so the DNS provider adapter keeps its own transport."""
+    import httpx
+
+    from app import cloudflare_outside
+    real_call = cloudflare_outside._call
+
+    async def call(method, path, token, *, body=None, transport=None):
+        return await real_call(method, path, token, body=body, transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(cloudflare_outside, '_call', call)
+
+
+def _tunnel_cf(monkeypatch, existing=None, canary=TUNNEL_CANARY):
+    """A Cloudflare stand-in for the tunnel API. Returns state to assert on."""
+    import json
+
+    import httpx
+    state = {'posts': [], 'config': {'config': {'ingress': [{'service': 'http_status:404'}]}, 'source': 'cloudflare'},
+             'tunnels': list(existing or []), 'canary': canary}
+
+    def handler(request):
+        path = request.url.path
+        if request.method == 'GET' and path.endswith('/zones'):
+            result = [{'id': 'zone-1', 'name': 'example.com', 'account': {'id': 'acct-1'}}]
+        elif request.method == 'GET' and path.endswith('/token') and '/cfd_tunnel/' in path:
+            result = canary
+        elif request.method == 'GET' and '/configurations' in path:
+            result = state['config']
+        elif request.method == 'PUT' and '/configurations' in path:
+            state['config'] = json.loads(request.content)
+            result = {'config': state['config']['config'], 'source': 'cloudflare'}
+        elif request.method == 'GET' and path.endswith('/cfd_tunnel'):
+            result = state['tunnels']
+        elif request.method == 'POST' and path.endswith('/cfd_tunnel'):
+            state['posts'].append(json.loads(request.content))
+            created = {'id': TUNNEL_ID, 'name': json.loads(request.content)['name'], 'config_src': 'cloudflare', 'remote_config': True}
+            state['tunnels'].append(created)
+            result = created
+        else:
+            raise AssertionError(f'unexpected Cloudflare request: {request.method} {path}')
+        return httpx.Response(200, json={'success': True, 'result': result})
+
+    _cloudflare_http(monkeypatch, handler)
+    return state
+
+
+def _cluster_objects(monkeypatch):
+    import json
+
+    import httpx
+    from app import publish_k8s
+
+    objects = {}
+
+    def handler(request):
+        path = request.url.path
+        if request.method == 'PATCH':
+            objects[path] = json.loads(request.content)
+            return httpx.Response(201, json=objects[path])
+        if request.method == 'GET':
+            return httpx.Response(200, json=objects[path]) if path in objects else httpx.Response(404)
+        if request.method == 'DELETE':
+            objects.pop(path, None)
+            return httpx.Response(200, json={})
+        raise AssertionError(f'unexpected Kubernetes request: {request.method} {path}')
+
+    monkeypatch.setattr(publish_k8s, '_client', lambda transport=None: httpx.Client(
+        base_url='https://kubernetes.invalid', transport=httpx.MockTransport(handler)))
+    return objects
+
+
+def _tunnel_setup(client, monkeypatch):
+    from app import publish_k8s
+
+    _, dom, _ = seed(client)
+    node = client.post('/api/v1/nodes', json={'name': 'bourbon', 'os': 'linux', 'address': '10.43.10.20', 'kind': 'discovery_only'}).json()
+    svc = client.post('/api/v1/services', json={'name': 'penpot', 'node_id': node['id'], 'port': 80, 'protocol': 'http', 'source': 'manual'}).json()
+    records, _ = _live_dns(monkeypatch)
+    monkeypatch.setenv('GATEHOUSE_MANAGE_CLOUDFLARE', '1')
+    monkeypatch.setenv('GATEHOUSE_TUNNEL_NAME', 'gatehouse-bourbon')
+    monkeypatch.setenv('GATEHOUSE_TUNNEL_ORIGIN', 'https://10.43.10.20:443')
+    monkeypatch.setenv('GATEHOUSE_PUBLISHER', 'cluster')
+    monkeypatch.setattr(publish_k8s, 'enabled', lambda: True)
+    objects = _cluster_objects(monkeypatch)
+    dep = deploy(client, svc, dom, 'penpot', access='public', ingress='tunnel').json()
+    base = f"/api/v1/deployments/{dep['id']}"
+    assert client.post(base + '/validate').json()['state'] == 'READY_FOR_APPROVAL'
+    client.post(base + '/approve', json={'approved_by': 'owner', 'reviewed': False, 'confirm_hostname': dep['hostname']})
+    return records, objects, base
+
+
+def test_tunnel_publish_creates_the_tunnel_connector_and_dns(client, monkeypatch):
+    import json
+
+    records, objects, base = _tunnel_setup(client, monkeypatch)
+    cf = _tunnel_cf(monkeypatch)
+    canary = cf['canary']
+    applied = client.post(base + '/apply')
+    assert applied.status_code == 200 and applied.json()['state'] == 'ACTIVE'
+    assert cf['posts'] == [{'name': 'gatehouse-bourbon', 'config_src': 'cloudflare'}]
+    secrets = [obj for obj in objects.values() if obj['kind'] == 'Secret']
+    deployments = [obj for obj in objects.values() if obj['kind'] == 'Deployment']
+    assert len(secrets) == 1 and len(deployments) == 1
+    assert secrets[0]['metadata']['labels']['app.kubernetes.io/managed-by'] == 'gatehouse'
+    assert secrets[0]['stringData']['tunnel-token'] == canary
+    container = deployments[0]['spec']['template']['spec']['containers'][0]
+    assert container['image'] == 'cloudflare/cloudflared:latest'
+    assert container['args'] == ['tunnel', '--no-autoupdate', 'run', '--token', '$(TUNNEL_TOKEN)']
+    assert container['env'][0]['valueFrom']['secretKeyRef'] == {'name': 'gatehouse-cloudflared-token', 'key': 'tunnel-token'}
+    rules = cf['config']['config']['ingress']
+    assert any(rule.get('hostname') == 'penpot.example.com' and rule.get('service') == 'https://10.43.10.20:443' for rule in rules)
+    assert records and records[0]['type'] == 'CNAME' and records[0]['name'] == 'penpot.example.com'
+    assert records[0]['content'] == TUNNEL_ID + '.cfargotunnel.com'
+    # The token only lives in the cluster Secret: never in a response, an audit record, or a route object.
+    assert canary not in applied.text + client.get('/api/v1/audit').text
+    assert all(canary not in json.dumps(obj) for obj in objects.values() if obj['kind'] != 'Secret')
+
+
+def test_tunnel_publish_reuses_an_existing_remote_tunnel(client, monkeypatch):
+    records, objects, base = _tunnel_setup(client, monkeypatch)
+    existing = [{'id': '22222222-2222-4222-8222-222222222222', 'name': 'gatehouse-bourbon', 'config_src': 'cloudflare'}]
+    cf = _tunnel_cf(monkeypatch, existing=existing)
+    applied = client.post(base + '/apply')
+    assert applied.status_code == 200 and applied.json()['state'] == 'ACTIVE'
+    assert cf['posts'] == []  # reused, not created
+    assert records and records[0]['content'] == '22222222-2222-4222-8222-222222222222.cfargotunnel.com'
+    assert any(obj['kind'] == 'Deployment' for obj in objects.values())
+
+
+def test_tunnel_publish_refuses_a_machine_configured_tunnel(client, monkeypatch):
+    records, objects, base = _tunnel_setup(client, monkeypatch)
+    cf = _tunnel_cf(monkeypatch, existing=[{'id': '33333333-3333-4333-8333-333333333333', 'name': 'gatehouse-bourbon', 'config_src': 'local'}])
+    applied = client.post(base + '/apply')
+    assert applied.status_code == 200 and applied.json()['state'] == 'APPLY_FAILED'
+    assert any('configured on a machine' in error for error in applied.json()['errors'])
+    assert cf['posts'] == []
+    assert not records
+    assert all(obj['kind'] != 'Secret' and obj['kind'] != 'Deployment' for obj in objects.values())
+
+
+def test_tunnel_connector_endpoint_reports_state(client, monkeypatch):
+    import httpx
+
+    from app import publish_k8s
+    monkeypatch.setattr(publish_k8s, '_client', lambda transport=None: httpx.Client(
+        base_url='https://kubernetes.invalid', transport=httpx.MockTransport(lambda request: httpx.Response(404))))
+    anonymous = TestClient(client.app)
+    assert anonymous.get('/api/v1/ingress/tunnel/connector').status_code == 401
+    off = client.get('/api/v1/ingress/tunnel/connector').json()
+    assert off == {'configured': False, 'name': 'gatehouse-cloudflared', 'present': False, 'ready': 0}
+    monkeypatch.setenv('GATEHOUSE_TUNNEL_NAME', 'gatehouse-bourbon')
+    on = client.get('/api/v1/ingress/tunnel/connector').json()
+    assert on == {'configured': True, 'name': 'gatehouse-cloudflared', 'present': False, 'ready': 0}

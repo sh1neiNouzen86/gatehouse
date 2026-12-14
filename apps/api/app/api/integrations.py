@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from app import audit
+from app import audit, publish_k8s
 from app.api.dns import dns_out
 from app.config import get_settings
 from app.db import get_db
@@ -118,3 +118,12 @@ def get_ingress_tunnel():
         return {'status': 'UNAVAILABLE', 'reason': 'ingress package not installed', 'rules': []}
     config_path = os.environ.get('GATEHOUSE_CLOUDFLARED_CONFIG') or None
     return inspect_tunnel(config_path)
+
+
+@router.get('/ingress/tunnel/connector')
+def get_tunnel_connector():
+    """Whether the cloudflared connector Gatehouse runs in this namespace is up. Read-only, and it never
+    reports a token. This does not depend on any cloudflared configuration on a host machine."""
+    settings = get_settings()
+    name = settings.gatehouse_tunnel_connector.strip()
+    return {'configured': bool(settings.gatehouse_tunnel_name.strip()), 'name': name, **publish_k8s.connector_state(name)}
