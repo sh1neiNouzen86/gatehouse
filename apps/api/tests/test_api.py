@@ -168,6 +168,120 @@ def _provider_http(monkeypatch, handler):
     monkeypatch.setattr(dns_provider_oauth, '_client', lambda transport=None: httpx.Client(transport=transport or httpx.MockTransport(handler)))
 
 
+def _live_dns(monkeypatch, *, fail_verification=False, lose_write_response=False):
+    """Exercise the real Cloudflare adapter over an in-process HTTP transport."""
+    import json
+
+    import httpx
+    from app import dns_records
+    from gatehouse_dns.registry import get_provider
+
+    records, writes = [], []
+    failed = False
+
+    def handler(request):
+        nonlocal failed
+        path = request.url.path
+        if request.method == 'GET' and path.endswith('/zones'):
+            result = [{'id': 'zone', 'name': 'example.com'}]
+        elif request.method == 'GET' and path.endswith('/dns_records'):
+            if fail_verification and writes and not failed:
+                failed = True
+                return httpx.Response(503, json={'success': False})
+            result = list(records)
+        elif request.method == 'POST' and path.endswith('/dns_records'):
+            result = {'id': 'record', **json.loads(request.content)}
+            records.append(result)
+            writes.append(result)
+            if lose_write_response:
+                raise httpx.ReadTimeout('write acknowledgement lost', request=request)
+        elif request.method == 'GET' and path.endswith('/dns_records/record'):
+            result = records[0]
+        elif request.method == 'DELETE' and path.endswith('/dns_records/record'):
+            records.clear()
+            result = {'id': 'record'}
+        else:
+            raise AssertionError(f'unexpected provider request: {request.method} {path}')
+        return httpx.Response(200, json={'success': True, 'result': result})
+
+    monkeypatch.setattr(dns_records, 'get_provider', lambda name, credential, transport=None:
+                        get_provider(name, credential, transport=httpx.MockTransport(handler)))
+    monkeypatch.setenv('GATEHOUSE_LIVE_DNS', '1')
+    monkeypatch.setenv('GATEHOUSE_PRIVATE_DNS', '1')
+    monkeypatch.setenv('GATEHOUSE_PUBLIC_ADDRESS', '8.8.4.4')
+    return records, writes
+
+
+@pytest.mark.parametrize('access,subdomain,address,proxied', [
+    ('private', 'penpot.bourbon', '100.64.0.1', False),
+    ('public', 'penpot', '8.8.4.4', True),
+])
+def test_live_publish_writes_nested_private_and_public_dns_only_after_approval(
+        client, tmp_path, monkeypatch, access, subdomain, address, proxied):
+    svc, dom, _ = seed(client)
+    records, writes = _live_dns(monkeypatch)
+    dep = deploy(client, svc, dom, subdomain, access=access,
+                 ingress='tailscale' if access == 'private' else 'direct').json()
+    base = f"/api/v1/deployments/{dep['id']}"
+    assert client.post(base + '/apply').status_code == 409
+    assert client.post(base + '/validate').json()['state'] == 'READY_FOR_APPROVAL'
+    assert not writes
+    assert client.post(base + '/approve', json={
+        'approved_by': 'owner', 'confirm_hostname': dep['hostname'],
+    }).json()['state'] == 'APPROVED'
+    assert not writes
+    assert client.post(base + '/apply').json()['state'] == 'ACTIVE'
+    assert len(records) == 1
+    assert records[0]['name'] == subdomain + '.example.com'
+    assert records[0]['content'] == address and records[0]['proxied'] is proxied
+    assert (tmp_path / 'dynamic' / f"gh-{dep['id']}.yml").exists()
+    assert client.post(base + '/disable').json()['state'] == 'DISABLED'
+    assert not records
+
+
+def test_live_private_dns_requires_explicit_opt_in(client, monkeypatch):
+    svc, dom, _ = seed(client)
+    _, writes = _live_dns(monkeypatch)
+    monkeypatch.setenv('GATEHOUSE_PRIVATE_DNS', '0')
+    dep = deploy(client, svc, dom, 'penpot.bourbon').json()
+    result = client.post(f"/api/v1/deployments/{dep['id']}/validate").json()
+    assert result['state'] == 'VALIDATION_FAILED'
+    assert 'GATEHOUSE_PRIVATE_DNS=1' in ' '.join(result['errors'])
+    assert not writes
+
+
+@pytest.mark.parametrize('failure', ['readback', 'write_ack'])
+def test_failed_dns_readback_removes_the_written_record_and_route(client, tmp_path, monkeypatch, failure):
+    svc, dom, _ = seed(client)
+    records, writes = _live_dns(monkeypatch, fail_verification=failure == 'readback',
+                               lose_write_response=failure == 'write_ack')
+    dep = deploy(client, svc, dom, 'penpot.bourbon').json()
+    base = f"/api/v1/deployments/{dep['id']}"
+    client.post(base + '/validate')
+    client.post(base + '/approve', json={'approved_by': 'owner'})
+    result = client.post(base + '/apply').json()
+    assert result['state'] == 'APPLY_FAILED'
+    assert writes and not records
+    assert not (tmp_path / 'dynamic' / f"gh-{dep['id']}.yml").exists()
+
+
+def test_failed_dns_publication_preserves_an_unowned_record(client, tmp_path, monkeypatch):
+    svc, dom, _ = seed(client)
+    records, writes = _live_dns(monkeypatch)
+    existing = {'id': 'record', 'type': 'A', 'name': 'penpot.bourbon.example.com',
+                'content': '100.64.0.9', 'proxied': False, 'ttl': 300, 'comment': 'owner-managed'}
+    records.append(existing)
+    dep = deploy(client, svc, dom, 'penpot.bourbon').json()
+    base = f"/api/v1/deployments/{dep['id']}"
+    client.post(base + '/validate')
+    client.post(base + '/approve', json={'approved_by': 'owner'})
+    assert client.post(base + '/apply').json()['state'] == 'APPLY_FAILED'
+    assert records == [existing] and not writes
+    assert not (tmp_path / 'dynamic' / f"gh-{dep['id']}.yml").exists()
+    assert not any(event['action'] == 'dns.record_write_started'
+                   for event in client.get('/api/v1/audit').json())
+
+
 def test_dns_oauth_client_crud_never_leaks_secret(client, monkeypatch):
     anonymous = TestClient(client.app)
     assert anonymous.get('/api/v1/dns-connections/oauth/clients').status_code == 401

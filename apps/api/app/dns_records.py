@@ -134,7 +134,7 @@ def desired_record(provider, ingress, hostname, *, public_address='', proxy_addr
     raise DnsRefused('unsupported ingress: ' + str(ingress))
 
 
-async def publish(conn, zone, hostname, record, *, transport=None) -> DNSRecord:
+async def publish(conn, zone, hostname, record, *, transport=None, before_write=None) -> DNSRecord:
     provider = _provider(conn, transport)
     zone_id = await _zone_id(provider, zone)
     _check_hostname(zone, hostname)
@@ -145,6 +145,10 @@ async def publish(conn, zone, hostname, record, *, transport=None) -> DNSRecord:
             raise DnsRefused(_UNOWNED_MESSAGE)
     same_type = [item for item in matching if item.type == record.type]
     other_type = [item for item in matching if item.type != record.type]
+    # Persist the attempt after ownership checks but before the provider can accept a mutation.
+    # A timeout or failed readback must not hide a record from deployment cleanup.
+    if before_write is not None and (other_type or not same_type or not _same_record(same_type[0], record)):
+        before_write()
     try:
         for item in other_type:
             await provider.delete_record(zone_id, item.id)

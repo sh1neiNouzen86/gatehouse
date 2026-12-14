@@ -14,6 +14,16 @@ One table decides every case: `plan_for` in `apps/api/app/plan.py`. Validation, 
 
 Refused: public over Tailscale; private over a tunnel; a password on raw TCP; raw TCP over a tunnel; anything public for a service classified `sensitive` (databases, SSH, RDP, admin panels). A sensitive or unknown service needs `reviewed: true` at approval.
 
+## Private names and DNS zones
+
+Discovery registers services as private; it does not publish names or routes. Create a deployment, validate it, approve it, then apply it. `GATEHOUSE_LIVE_DNS=1` enables record writes; private names also require `GATEHOUSE_PRIVATE_DNS=1` and, for HTTP, `GATEHOUSE_PROXY_ADDRESS` set to the proxy host's tailnet IPv4 address. These records are unproxied records at the configured DNS provider. Their names and tailnet addresses are visible in public DNS, while the address and the private route's allow list restrict access. Gatehouse does not configure Tailscale split DNS, MagicDNS aliases, CoreDNS zones, or wildcard records.
+
+Use the provider's actual zone, for example `mashallow.cloud`, and a dotted subdomain such as `penpot.bourbon` to publish `penpot.bourbon.mashallow.cloud`. Registering `bourbon.mashallow.cloud` as a domain requires that to be a real zone at the provider. An existing `penpot.localhost` ingress does not create either DNS record; localhost names refer to the client's own machine.
+
+`GATEHOUSE_MANAGE_CLOUDFLARE` controls zone settings and tunnel configuration, not ordinary DNS record writes. Public deployments still require explicit approval with `confirm_hostname`, and public direct DNS uses a global IPv4 address, never the private proxy address. Applying writes the Traefik route and asks its configured certificate resolver for TLS; an `ACTIVE` deployment confirms configuration/provider readback, not a successful certificate issuance or an external HTTPS request. Check the actual hostname from the intended client after applying.
+
+If DNS fails after a write has been attempted, Gatehouse removes its route and attempts to remove the owned DNS record. If cleanup cannot reach the provider, the deployment reports that the record was left in place; disable or rollback retries cleanup. Records without Gatehouse's ownership marker are preserved.
+
 ## Two runtimes
 
 `GATEHOUSE_PUBLISHER=auto` writes objects into Gatehouse's own namespace when it runs in Kubernetes, and a Traefik dynamic file otherwise. What was written is recorded per deployment, so it is removed the same way even if the setting changes.

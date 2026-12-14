@@ -336,17 +336,17 @@ def _remove_tunnel_rule(db, deployment):
 
 
 def wrote_dns_record(db, deployment):
-    return db.query(AuditEvent).filter(AuditEvent.action == 'dns.record_written', AuditEvent.target_id == deployment.id).first() is not None
+    return db.query(AuditEvent).filter(AuditEvent.action.in_(['dns.record_write_started', 'dns.record_written']), AuditEvent.target_id == deployment.id).first() is not None
 
 
-async def _publish_record(hostname, plan, domain, conn, node_address, tunnel_target):
+async def _publish_record(hostname, plan, domain, conn, node_address, tunnel_target, *, before_write=None):
     settings = get_settings()
     public_address = await dns_records.detect_public_address() if plan.dns == 'public' else ''
     kind = {'public': 'direct', 'tunnel': 'tunnel'}.get(plan.dns, 'tailscale')
     record = dns_records.desired_record(conn.provider, kind, hostname, public_address=public_address,
                                         proxy_address=node_address if plan.dns == 'node' else settings.gatehouse_proxy_address,
                                         tunnel_target=tunnel_target, proxied=plan.proxied and conn.provider == 'cloudflare')
-    return await dns_records.publish(conn, domain.zone, hostname, record)
+    return await dns_records.publish(conn, domain.zone, hostname, record, before_write=before_write)
 
 
 def _write_dns(db, deployment, plan, service):
@@ -357,7 +357,10 @@ def _write_dns(db, deployment, plan, service):
     domain, conn = domain_for(db, deployment.hostname)
     if conn is None:
         raise dns_records.DnsRefused('no DNS connection covers this hostname')
-    written = asyncio.run(_publish_record(deployment.hostname, plan, domain, conn, _node_address(db, service), target))
+    def before_write():
+        audit.record(db, 'api', 'dns.record_write_started', 'deployment', deployment.id, {'name': deployment.hostname})
+
+    written = asyncio.run(_publish_record(deployment.hostname, plan, domain, conn, _node_address(db, service), target, before_write=before_write))
     audit.record(db, 'api', 'dns.record_written', 'deployment', deployment.id, {'type': written.type, 'name': written.name, 'content': written.content, 'proxied': written.proxied})
 
 
@@ -404,7 +407,7 @@ def _undo(db, deployment, reason):
         _remove_route(db, deployment)
     except Exception:
         return _finish(db, deployment, 'VERIFICATION_FAILED', [reason, 'the route could not be removed: disable it'] + notes)
-    return _finish(db, deployment, 'APPLY_FAILED', [reason] + notes)
+    return _finish(db, deployment, 'APPLY_FAILED', [reason] + notes + _remove_dns(db, deployment))
 
 
 def _publish(db, deployment, info):
