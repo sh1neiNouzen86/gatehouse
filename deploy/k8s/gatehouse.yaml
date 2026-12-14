@@ -49,6 +49,13 @@ rules:
   - apiGroups: ['traefik.io']
     resources: ['ingressroutes', 'ingressroutetcps', 'middlewares', 'serverstransports', 'tlsoptions']
     verbs: ['get', 'create', 'patch', 'delete']
+  # The tunnel connector Gatehouse runs for GATEHOUSE_TUNNEL_NAME: its token Secret and its Deployment, in this namespace only.
+  - apiGroups: ['']
+    resources: ['secrets']
+    verbs: ['get', 'create', 'patch', 'delete']
+  - apiGroups: ['apps']
+    resources: ['deployments']
+    verbs: ['get', 'create', 'patch', 'delete']
   - apiGroups: ['']
     resources: ['secrets']
     resourceNames: ['gatehouse-public-auth']
